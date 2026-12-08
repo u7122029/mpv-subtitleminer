@@ -166,6 +166,36 @@
   })
 
   const showSettings = ref(false)
+
+  // Settings page sections, shown one at a time from the left navigation.
+  type SettingsTab = 'connection' | 'word' | 'sentence' | 'display' | 'media'
+  const settingsTabs: { id: SettingsTab; label: string }[] = [
+    { id: 'connection', label: 'Connection' },
+    { id: 'word', label: 'Word mining' },
+    { id: 'sentence', label: 'Sentence mining' },
+    { id: 'display', label: 'Display & text' },
+    { id: 'media', label: 'Media' },
+  ]
+  const settingsTab = ref<SettingsTab>('connection')
+  const settingsScrollEl = ref<HTMLElement | null>(null)
+  function selectSettingsTab(tab: SettingsTab) {
+    settingsTab.value = tab
+    settingsScrollEl.value?.scrollTo({ top: 0 })
+  }
+  function openSettings(tab?: SettingsTab) {
+    if (tab) settingsTab.value = tab
+    showSettings.value = true
+  }
+
+  // The settings page covers the whole window, so Escape closes it (like Cancel).
+  function onSettingsKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !e.defaultPrevented) cancelSettings()
+  }
+  watch(showSettings, (open) => {
+    if (open) window.addEventListener('keydown', onSettingsKeydown)
+    else window.removeEventListener('keydown', onSettingsKeydown)
+  })
+  onBeforeUnmount(() => window.removeEventListener('keydown', onSettingsKeydown))
   type ConnectionStatus = 'untested' | 'testing' | 'connected' | 'error'
   const connectionStatus = ref<ConnectionStatus>('untested')
   const ankiVersion = ref<number | null>(null)
@@ -2117,7 +2147,7 @@
         <button class="btn" type="button" @click="ws.connect">Connect</button>
         <button class="btn ghost" type="button" @click="ws.disconnect">Disconnect</button>
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
-        <button class="btn ghost" type="button" @click="showSettings = true">⚙ Settings</button>
+        <button class="btn ghost" type="button" @click="openSettings()">⚙ Settings</button>
       </div>
     </header>
 
@@ -2420,7 +2450,7 @@
           </span>
           <span v-if="!ankiConfigured" class="target-card error">
             Word mining isn't set up on this page.
-            <a href="#" @click.prevent="showSettings = true">Open Settings</a>
+            <a href="#" @click.prevent="openSettings('word')">Open Settings</a>
           </span>
           <span v-else-if="targetCardError" class="target-card error" :title="targetCardError"
             >Can't reach Anki: {{ targetCardError }}</span
@@ -2507,487 +2537,534 @@
     </Teleport>
 
     <Teleport to="body">
-      <div v-if="showSettings" class="modal-overlay" @click.self="cancelSettings">
-        <div class="modal">
-          <header class="modal-header">
-            <h2>Settings</h2>
-            <button class="icon-btn close" aria-label="Close" @click="cancelSettings">×</button>
-          </header>
-
-          <div class="modal-body">
-            <section class="section">
-              <div class="section-header">
-                <h3>MPV Connection</h3>
-                <button class="btn ghost inline" @click="resetLocalConnectionDefaults">
-                  Reset to defaults
-                </button>
-              </div>
-              <div class="form-grid">
-                <label class="form-group">
-                  <span>Host IP</span>
-                  <input v-model="localConnection.host" type="text" placeholder="127.0.0.1" />
-                </label>
-                <label class="form-group">
-                  <span>Ports (comma separated)</span>
-                  <input
-                    :value="localPortInput"
-                    type="text"
-                    placeholder="61777, 61778"
-                    @input="(e) => updateLocalPorts((e.target as HTMLInputElement).value)"
-                  />
-                </label>
-              </div>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>AnkiConnect</h3>
-                <button
-                  class="btn"
-                  :class="{ muted: connectionStatus === 'testing' }"
-                  :disabled="connectionStatus === 'testing'"
-                  @click="testConnection"
-                >
-                  {{ connectionStatus === 'testing' ? 'Testing…' : 'Test connection' }}
-                </button>
-              </div>
-
-              <div class="connection-row">
-                <span v-if="connectionStatus === 'connected'" class="status-pill success"
-                  >✓ Connected (v{{ ankiVersion }})</span
-                >
-                <span
-                  v-else-if="connectionStatus === 'error'"
-                  class="status-pill error"
-                  :title="connectionError ?? ''"
-                  >✗ {{ connectionError }}</span
-                >
-                <span v-else class="status-pill">Not tested</span>
-              </div>
-              <p class="hint">AnkiConnect must be installed and reachable on port 8765.</p>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>Word mining</h3>
-                <span v-if="connectionStatus !== 'connected'" class="subtle"
-                  >Connect first to load models</span
-                >
-              </div>
-
-              <div v-if="connectionStatus !== 'connected'" class="muted-box">
-                Connect to Anki to configure word cards.
-              </div>
-              <div v-else class="form-grid">
-                <p class="hint" style="grid-column: 1 / -1">
-                  Adds the selected subtitles to your most recently created Yomitan card, or to any
-                  card you pick from the selection bar.
-                </p>
-
-                <div class="form-row-2">
-                  <label class="form-group">
-                    <span>Note type</span>
-                    <select
-                      :value="localSettings.word.noteType"
-                      @change="
-                        (e) => onCardModelChange('word', (e.target as HTMLSelectElement).value)
-                      "
-                    >
-                      <option value="">Select a note type…</option>
-                      <option v-for="model in modelNames" :key="model" :value="model">
-                        {{ model }}
-                      </option>
-                    </select>
-                  </label>
-
-                  <label class="form-group">
-                    <span>Deck</span>
-                    <select
-                      :value="localSettings.word.deck"
-                      @change="
-                        (e) => onCardChange('word', 'deck', (e.target as HTMLSelectElement).value)
-                      "
-                    >
-                      <option value="">Any deck</option>
-                      <option v-for="deck in deckNamesList" :key="deck" :value="deck">
-                        {{ deck }}
-                      </option>
-                    </select>
-                    <small class="field-hint"
-                      >The deck Yomitan adds cards to. Cards are picked from here.</small
-                    >
-                  </label>
-                </div>
-
-                <template v-if="localSettings.word.noteType">
-                  <div class="auto-map-row">
-                    <button class="btn ghost inline" type="button" @click="autoMapFields('word')">
-                      Auto-detect fields
-                    </button>
-                  </div>
-                  <FieldSelect
-                    v-for="row in wordFieldRows"
-                    :key="row.key"
-                    :label="row.label"
-                    :model-value="localSettings.word[row.key]"
-                    :options="fieldsFor(localSettings.word.noteType)"
-                    :empty-label="row.emptyLabel"
-                    :hint="row.hint"
-                    @update:model-value="(v: string) => onCardChange('word', row.key, v)"
-                  />
-
-                  <label class="form-group">
-                    <span>Max card age (minutes)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      :value="localSettings.word.maxCardAgeMinutes"
-                      @input="
-                        (e) =>
-                          onCardChange(
-                            'word',
-                            'maxCardAgeMinutes',
-                            parseFloat((e.target as HTMLInputElement).value) || 0,
-                          )
-                      "
-                    />
-                    <small class="field-hint"
-                      >Prevent adding to cards older than this (0 for no limit).</small
-                    >
-                  </label>
-
-                  <label class="form-group">
-                    <span>Tags</span>
-                    <input
-                      type="text"
-                      :value="wordTagsInput"
-                      placeholder="mpv-subtitleminer"
-                      @input="(e) => updateCardTags('word', (e.target as HTMLInputElement).value)"
-                    />
-                    <small class="field-hint"
-                      >Space-separated tags added to word cards (leave blank for none).</small
-                    >
-                  </label>
-
-                  <details open class="note-preview-wrap">
-                    <summary>Yomitan setup</summary>
-                    <YomitanFieldGuide
-                      :note-type="localSettings.word.noteType"
-                      :fields="fieldsFor(localSettings.word.noteType)"
-                      :app-fields="wordAppFields"
-                      :shared-field="localSettings.word.sentenceField"
-                    />
-                  </details>
-
-                  <details open class="note-preview-wrap">
-                    <summary>Card preview</summary>
-                    <div class="preview-source">
-                      <span v-if="wordPreviewBaseLoading">Looking for a card to preview…</span>
-                      <span v-else-if="wordPreviewBaseNote"
-                        >Showing your newest {{ localSettings.word.noteType }} card with example
-                        subtitle data in the mapped fields.</span
-                      >
-                      <span v-else
-                        >No {{ localSettings.word.noteType }} cards yet, so Yomitan's fields show
-                        sample data. Make a card with Yomitan, then refresh.</span
-                      >
-                      <button
-                        class="btn ghost inline"
-                        type="button"
-                        :disabled="wordPreviewBaseLoading"
-                        @click="loadWordPreviewBaseNote"
-                      >
-                        Refresh
-                      </button>
-                    </div>
-                    <NotePreview
-                      :note-type="localSettings.word.noteType"
-                      :fields="wordPreviewFields"
-                      :mapped-fields="wordPreviewMapped"
-                      :tags="wordPreviewBaseNote?.tags ?? localSettings.word.tags"
-                    />
-                  </details>
-                </template>
-                <div v-if="loadingModels" class="muted-box">Loading note types…</div>
-                <div v-else-if="modelsError" class="error-text">{{ modelsError }}</div>
-              </div>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>Sentence mining</h3>
-                <span v-if="connectionStatus !== 'connected'" class="subtle"
-                  >Connect first to load decks</span
-                >
-              </div>
-
-              <div v-if="connectionStatus !== 'connected'" class="muted-box">
-                Connect to Anki to configure sentence cards.
-              </div>
-              <div v-else class="form-grid">
-                <p class="hint" style="grid-column: 1 / -1">
-                  Creates a brand-new card from the selected subtitles (no Yomitan card needed).
-                </p>
-
-                <div class="form-row-2">
-                  <label class="form-group">
-                    <span>Deck</span>
-                    <select
-                      :value="localSettings.sentence.deck"
-                      @change="
-                        (e) =>
-                          onCardChange('sentence', 'deck', (e.target as HTMLSelectElement).value)
-                      "
-                    >
-                      <option value="">Select a deck…</option>
-                      <option v-for="deck in deckNamesList" :key="deck" :value="deck">
-                        {{ deck }}
-                      </option>
-                    </select>
-                  </label>
-
-                  <label class="form-group">
-                    <span>Note type</span>
-                    <select
-                      :value="localSettings.sentence.noteType"
-                      @change="
-                        (e) => onCardModelChange('sentence', (e.target as HTMLSelectElement).value)
-                      "
-                    >
-                      <option value="">Select a note type…</option>
-                      <option v-for="model in modelNames" :key="model" :value="model">
-                        {{ model }}
-                      </option>
-                    </select>
-                  </label>
-                </div>
-
-                <template v-if="localSettings.sentence.noteType">
-                  <div class="auto-map-row">
-                    <button
-                      class="btn ghost inline"
-                      type="button"
-                      @click="autoMapFields('sentence')"
-                    >
-                      Auto-detect fields
-                    </button>
-                  </div>
-                  <FieldSelect
-                    v-for="row in sentenceFieldRows"
-                    :key="row.key"
-                    :label="row.label"
-                    :model-value="localSettings.sentence[row.key]"
-                    :options="fieldsFor(localSettings.sentence.noteType)"
-                    :empty-label="row.emptyLabel"
-                    :hint="row.hint"
-                    @update:model-value="(v: string) => onCardChange('sentence', row.key, v)"
-                  />
-
-                  <label class="form-group">
-                    <span>Tags</span>
-                    <input
-                      type="text"
-                      :value="sentenceTagsInput"
-                      placeholder="mpv-subtitleminer"
-                      @input="
-                        (e) => updateCardTags('sentence', (e.target as HTMLInputElement).value)
-                      "
-                    />
-                    <small class="field-hint"
-                      >Space-separated tags added to sentence cards (leave blank for none).</small
-                    >
-                  </label>
-                </template>
-                <div v-if="loadingModels" class="muted-box">Loading decks and note types…</div>
-                <div v-else-if="modelsError" class="error-text">{{ modelsError }}</div>
-              </div>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>Display</h3>
-              </div>
-              <div class="form-grid">
-                <label class="form-group">
-                  <span>Primary font size ({{ localDisplay.subtitleFontSize }}%)</span>
-                  <input
-                    type="range"
-                    min="70"
-                    max="200"
-                    step="5"
-                    :value="localDisplay.subtitleFontSize"
-                    class="range-input"
-                    @input="
-                      (e) =>
-                        (localDisplay.subtitleFontSize = parseInt(
-                          (e.target as HTMLInputElement).value,
-                        ))
-                    "
-                  />
-                  <div class="range-labels">
-                    <span>70%</span>
-                    <span>200%</span>
-                  </div>
-                </label>
-                <label class="form-group">
-                  <span>Secondary font size ({{ localDisplay.secondaryFontSize }}%)</span>
-                  <input
-                    type="range"
-                    min="70"
-                    max="200"
-                    step="5"
-                    :value="localDisplay.secondaryFontSize"
-                    class="range-input"
-                    @input="
-                      (e) =>
-                        (localDisplay.secondaryFontSize = parseInt(
-                          (e.target as HTMLInputElement).value,
-                        ))
-                    "
-                  />
-                  <div class="range-labels">
-                    <span>70%</span>
-                    <span>200%</span>
-                  </div>
-                </label>
-                <label class="form-group">
-                  <span>Timeline zoom</span>
-                  <input
-                    type="range"
-                    :min="PPS_MIN"
-                    :max="PPS_MAX"
-                    step="5"
-                    :value="localDisplay.timelineZoom"
-                    class="range-input"
-                    @input="
-                      (e) =>
-                        (localDisplay.timelineZoom = parseInt((e.target as HTMLInputElement).value))
-                    "
-                  />
-                  <div class="range-labels">
-                    <span>Out</span>
-                    <span>In</span>
-                  </div>
-                </label>
-              </div>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>Text processing</h3>
-              </div>
-              <div class="form-grid">
-                <label class="form-group" style="grid-column: 1 / -1">
-                  <span class="label-with-toggle">
-                    <label class="toggle-label">
-                      <input
-                        type="checkbox"
-                        :checked="localDisplay.sentenceCleanRegexEnabled"
-                        @change="
-                          (e) =>
-                            (localDisplay.sentenceCleanRegexEnabled = (
-                              e.target as HTMLInputElement
-                            ).checked)
-                        "
-                      />
-                    </label>
-                    Primary clean regex
-                  </span>
-                  <input
-                    type="text"
-                    :value="localDisplay.sentenceCleanRegex"
-                    :disabled="!localDisplay.sentenceCleanRegexEnabled"
-                    placeholder="e.g. ^\w[\w ]+:\s+ to strip speaker names"
-                    @input="
-                      (e) =>
-                        (localDisplay.sentenceCleanRegex = (e.target as HTMLInputElement).value)
-                    "
-                  />
-                  <small class="field-hint"
-                    >Applied to primary subtitle text. Matches are stripped. Affects display and
-                    Anki export.</small
-                  >
-                </label>
-                <label class="form-group" style="grid-column: 1 / -1">
-                  <span class="label-with-toggle">
-                    <label class="toggle-label">
-                      <input
-                        type="checkbox"
-                        :checked="localDisplay.secondaryCleanRegexEnabled"
-                        @change="
-                          (e) =>
-                            (localDisplay.secondaryCleanRegexEnabled = (
-                              e.target as HTMLInputElement
-                            ).checked)
-                        "
-                      />
-                    </label>
-                    Secondary clean regex
-                  </span>
-                  <input
-                    type="text"
-                    :value="localDisplay.secondaryCleanRegex"
-                    :disabled="!localDisplay.secondaryCleanRegexEnabled"
-                    placeholder="e.g. \(.*?\) to strip bracketed notes"
-                    @input="
-                      (e) =>
-                        (localDisplay.secondaryCleanRegex = (e.target as HTMLInputElement).value)
-                    "
-                  />
-                  <small class="field-hint"
-                    >Applied to secondary subtitle text. Matches are stripped. Affects display and
-                    Anki export.</small
-                  >
-                </label>
-                <label class="form-group" style="grid-column: 1 / -1">
-                  <span class="label-with-toggle">
-                    <label class="toggle-label">
-                      <input
-                        type="checkbox"
-                        :checked="localDisplay.mediaFilenameRegexEnabled"
-                        @change="
-                          (e) =>
-                            (localDisplay.mediaFilenameRegexEnabled = (
-                              e.target as HTMLInputElement
-                            ).checked)
-                        "
-                      />
-                    </label>
-                    Filename clean regex
-                  </span>
-                  <input
-                    type="text"
-                    :value="localDisplay.mediaFilenameRegex"
-                    :disabled="!localDisplay.mediaFilenameRegexEnabled"
-                    placeholder="Leave empty to use the full filename"
-                    @input="
-                      (e) =>
-                        (localDisplay.mediaFilenameRegex = (e.target as HTMLInputElement).value)
-                    "
-                  />
-                  <small class="field-hint"
-                    >Applied globally to the filename (extension removed) to derive the page title.
-                    Matches are stripped.</small
-                  >
-                </label>
-              </div>
-            </section>
-
-            <section class="section">
-              <div class="section-header">
-                <h3>Media configuration</h3>
-              </div>
-              <MediaConfiguration v-model="localMedia" :default-settings="defaultSettings" />
-            </section>
-          </div>
-
-          <footer class="modal-footer">
-            <button class="btn ghost" @click="cancelSettings">Cancel</button>
+      <div v-if="showSettings" class="settings-page" role="dialog" aria-label="Settings">
+        <header class="settings-page-header">
+          <h2>Settings</h2>
+          <span v-if="!settingsValid" class="subtle"
+            >Word mining needs at least one field to update.</span
+          >
+          <div class="settings-page-actions">
+            <button class="btn ghost" title="Discard changes (Esc)" @click="cancelSettings">
+              Cancel
+            </button>
             <button class="btn primary" :disabled="!settingsValid" @click="saveSettings">
               Save
             </button>
-          </footer>
+          </div>
+        </header>
+
+        <div class="settings-page-main">
+          <nav class="settings-nav" aria-label="Settings sections">
+            <button
+              v-for="tab in settingsTabs"
+              :key="tab.id"
+              type="button"
+              class="settings-nav-item"
+              :class="{ active: settingsTab === tab.id }"
+              :aria-current="settingsTab === tab.id ? 'page' : undefined"
+              @click="selectSettingsTab(tab.id)"
+            >
+              {{ tab.label }}
+              <span
+                v-if="tab.id === 'connection' && connectionStatus === 'error'"
+                class="nav-dot error"
+                title="Can't reach AnkiConnect"
+              ></span>
+              <span
+                v-else-if="tab.id === 'connection' && connectionStatus === 'connected'"
+                class="nav-dot ok"
+                title="Connected to Anki"
+              ></span>
+              <span
+                v-else-if="tab.id === 'word' && !settingsValid"
+                class="nav-dot warn"
+                title="Word mining needs at least one field to update"
+              ></span>
+            </button>
+          </nav>
+
+          <div ref="settingsScrollEl" class="settings-page-scroll">
+            <div class="settings-page-grid">
+              <section v-show="settingsTab === 'connection'" class="section span-half">
+                <div class="section-header">
+                  <h3>MPV Connection</h3>
+                  <button class="btn ghost inline" @click="resetLocalConnectionDefaults">
+                    Reset to defaults
+                  </button>
+                </div>
+                <div class="form-grid">
+                  <label class="form-group">
+                    <span>Host IP</span>
+                    <input v-model="localConnection.host" type="text" placeholder="127.0.0.1" />
+                  </label>
+                  <label class="form-group">
+                    <span>Ports (comma separated)</span>
+                    <input
+                      :value="localPortInput"
+                      type="text"
+                      placeholder="61777, 61778"
+                      @input="(e) => updateLocalPorts((e.target as HTMLInputElement).value)"
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section v-show="settingsTab === 'connection'" class="section span-half">
+                <div class="section-header">
+                  <h3>AnkiConnect</h3>
+                  <button
+                    class="btn"
+                    :class="{ muted: connectionStatus === 'testing' }"
+                    :disabled="connectionStatus === 'testing'"
+                    @click="testConnection"
+                  >
+                    {{ connectionStatus === 'testing' ? 'Testing…' : 'Test connection' }}
+                  </button>
+                </div>
+
+                <div class="connection-row">
+                  <span v-if="connectionStatus === 'connected'" class="status-pill success"
+                    >✓ Connected (v{{ ankiVersion }})</span
+                  >
+                  <span
+                    v-else-if="connectionStatus === 'error'"
+                    class="status-pill error"
+                    :title="connectionError ?? ''"
+                    >✗ {{ connectionError }}</span
+                  >
+                  <span v-else class="status-pill">Not tested</span>
+                </div>
+                <p class="hint">AnkiConnect must be installed and reachable on port 8765.</p>
+              </section>
+
+              <section v-show="settingsTab === 'word'" class="section span-full">
+                <div class="section-header">
+                  <h3>Word mining</h3>
+                  <span v-if="connectionStatus !== 'connected'" class="subtle"
+                    >Connect first to load models</span
+                  >
+                </div>
+
+                <div v-if="connectionStatus !== 'connected'" class="muted-box">
+                  Connect to Anki to configure word cards.
+                </div>
+                <div v-else class="word-layout">
+                  <div class="form-grid">
+                    <p class="hint" style="grid-column: 1 / -1">
+                      Adds the selected subtitles to your most recently created Yomitan card, or to
+                      any card you pick from the selection bar.
+                    </p>
+
+                    <div class="form-row-2">
+                      <label class="form-group">
+                        <span>Note type</span>
+                        <select
+                          :value="localSettings.word.noteType"
+                          @change="
+                            (e) => onCardModelChange('word', (e.target as HTMLSelectElement).value)
+                          "
+                        >
+                          <option value="">Select a note type…</option>
+                          <option v-for="model in modelNames" :key="model" :value="model">
+                            {{ model }}
+                          </option>
+                        </select>
+                      </label>
+
+                      <label class="form-group">
+                        <span>Deck</span>
+                        <select
+                          :value="localSettings.word.deck"
+                          @change="
+                            (e) =>
+                              onCardChange('word', 'deck', (e.target as HTMLSelectElement).value)
+                          "
+                        >
+                          <option value="">Any deck</option>
+                          <option v-for="deck in deckNamesList" :key="deck" :value="deck">
+                            {{ deck }}
+                          </option>
+                        </select>
+                        <small class="field-hint"
+                          >The deck Yomitan adds cards to. Cards are picked from here.</small
+                        >
+                      </label>
+                    </div>
+
+                    <template v-if="localSettings.word.noteType">
+                      <div class="auto-map-row">
+                        <button
+                          class="btn ghost inline"
+                          type="button"
+                          @click="autoMapFields('word')"
+                        >
+                          Auto-detect fields
+                        </button>
+                      </div>
+                      <FieldSelect
+                        v-for="row in wordFieldRows"
+                        :key="row.key"
+                        :label="row.label"
+                        :model-value="localSettings.word[row.key]"
+                        :options="fieldsFor(localSettings.word.noteType)"
+                        :empty-label="row.emptyLabel"
+                        :hint="row.hint"
+                        @update:model-value="(v: string) => onCardChange('word', row.key, v)"
+                      />
+
+                      <label class="form-group">
+                        <span>Max card age (minutes)</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.1"
+                          :value="localSettings.word.maxCardAgeMinutes"
+                          @input="
+                            (e) =>
+                              onCardChange(
+                                'word',
+                                'maxCardAgeMinutes',
+                                parseFloat((e.target as HTMLInputElement).value) || 0,
+                              )
+                          "
+                        />
+                        <small class="field-hint"
+                          >Prevent adding to cards older than this (0 for no limit).</small
+                        >
+                      </label>
+
+                      <label class="form-group">
+                        <span>Tags</span>
+                        <input
+                          type="text"
+                          :value="wordTagsInput"
+                          placeholder="mpv-subtitleminer"
+                          @input="
+                            (e) => updateCardTags('word', (e.target as HTMLInputElement).value)
+                          "
+                        />
+                        <small class="field-hint"
+                          >Space-separated tags added to word cards (leave blank for none).</small
+                        >
+                      </label>
+                    </template>
+                    <div v-if="loadingModels" class="muted-box">Loading note types…</div>
+                    <div v-else-if="modelsError" class="error-text">{{ modelsError }}</div>
+                  </div>
+                  <aside v-if="localSettings.word.noteType" class="word-side">
+                    <details open class="note-preview-wrap">
+                      <summary>Yomitan setup</summary>
+                      <YomitanFieldGuide
+                        :note-type="localSettings.word.noteType"
+                        :fields="fieldsFor(localSettings.word.noteType)"
+                        :app-fields="wordAppFields"
+                        :shared-field="localSettings.word.sentenceField"
+                      />
+                    </details>
+
+                    <details open class="note-preview-wrap">
+                      <summary>Card preview</summary>
+                      <div class="preview-source">
+                        <span v-if="wordPreviewBaseLoading">Looking for a card to preview…</span>
+                        <span v-else-if="wordPreviewBaseNote"
+                          >Showing your newest {{ localSettings.word.noteType }} card with example
+                          subtitle data in the mapped fields.</span
+                        >
+                        <span v-else
+                          >No {{ localSettings.word.noteType }} cards yet, so Yomitan's fields show
+                          sample data. Make a card with Yomitan, then refresh.</span
+                        >
+                        <button
+                          class="btn ghost inline"
+                          type="button"
+                          :disabled="wordPreviewBaseLoading"
+                          @click="loadWordPreviewBaseNote"
+                        >
+                          Refresh
+                        </button>
+                      </div>
+                      <NotePreview
+                        :note-type="localSettings.word.noteType"
+                        :fields="wordPreviewFields"
+                        :mapped-fields="wordPreviewMapped"
+                        :tags="wordPreviewBaseNote?.tags ?? localSettings.word.tags"
+                      />
+                    </details>
+                  </aside>
+                </div>
+              </section>
+
+              <section v-show="settingsTab === 'sentence'" class="section span-full">
+                <div class="section-header">
+                  <h3>Sentence mining</h3>
+                  <span v-if="connectionStatus !== 'connected'" class="subtle"
+                    >Connect first to load decks</span
+                  >
+                </div>
+
+                <div v-if="connectionStatus !== 'connected'" class="muted-box">
+                  Connect to Anki to configure sentence cards.
+                </div>
+                <div v-else class="form-grid">
+                  <p class="hint" style="grid-column: 1 / -1">
+                    Creates a brand-new card from the selected subtitles (no Yomitan card needed).
+                  </p>
+
+                  <div class="form-row-2">
+                    <label class="form-group">
+                      <span>Deck</span>
+                      <select
+                        :value="localSettings.sentence.deck"
+                        @change="
+                          (e) =>
+                            onCardChange('sentence', 'deck', (e.target as HTMLSelectElement).value)
+                        "
+                      >
+                        <option value="">Select a deck…</option>
+                        <option v-for="deck in deckNamesList" :key="deck" :value="deck">
+                          {{ deck }}
+                        </option>
+                      </select>
+                    </label>
+
+                    <label class="form-group">
+                      <span>Note type</span>
+                      <select
+                        :value="localSettings.sentence.noteType"
+                        @change="
+                          (e) =>
+                            onCardModelChange('sentence', (e.target as HTMLSelectElement).value)
+                        "
+                      >
+                        <option value="">Select a note type…</option>
+                        <option v-for="model in modelNames" :key="model" :value="model">
+                          {{ model }}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <template v-if="localSettings.sentence.noteType">
+                    <div class="auto-map-row">
+                      <button
+                        class="btn ghost inline"
+                        type="button"
+                        @click="autoMapFields('sentence')"
+                      >
+                        Auto-detect fields
+                      </button>
+                    </div>
+                    <FieldSelect
+                      v-for="row in sentenceFieldRows"
+                      :key="row.key"
+                      :label="row.label"
+                      :model-value="localSettings.sentence[row.key]"
+                      :options="fieldsFor(localSettings.sentence.noteType)"
+                      :empty-label="row.emptyLabel"
+                      :hint="row.hint"
+                      @update:model-value="(v: string) => onCardChange('sentence', row.key, v)"
+                    />
+
+                    <label class="form-group">
+                      <span>Tags</span>
+                      <input
+                        type="text"
+                        :value="sentenceTagsInput"
+                        placeholder="mpv-subtitleminer"
+                        @input="
+                          (e) => updateCardTags('sentence', (e.target as HTMLInputElement).value)
+                        "
+                      />
+                      <small class="field-hint"
+                        >Space-separated tags added to sentence cards (leave blank for none).</small
+                      >
+                    </label>
+                  </template>
+                  <div v-if="loadingModels" class="muted-box">Loading decks and note types…</div>
+                  <div v-else-if="modelsError" class="error-text">{{ modelsError }}</div>
+                </div>
+              </section>
+
+              <section v-show="settingsTab === 'display'" class="section span-half">
+                <div class="section-header">
+                  <h3>Display</h3>
+                </div>
+                <div class="form-grid">
+                  <label class="form-group">
+                    <span>Primary font size ({{ localDisplay.subtitleFontSize }}%)</span>
+                    <input
+                      type="range"
+                      min="70"
+                      max="200"
+                      step="5"
+                      :value="localDisplay.subtitleFontSize"
+                      class="range-input"
+                      @input="
+                        (e) =>
+                          (localDisplay.subtitleFontSize = parseInt(
+                            (e.target as HTMLInputElement).value,
+                          ))
+                      "
+                    />
+                    <div class="range-labels">
+                      <span>70%</span>
+                      <span>200%</span>
+                    </div>
+                  </label>
+                  <label class="form-group">
+                    <span>Secondary font size ({{ localDisplay.secondaryFontSize }}%)</span>
+                    <input
+                      type="range"
+                      min="70"
+                      max="200"
+                      step="5"
+                      :value="localDisplay.secondaryFontSize"
+                      class="range-input"
+                      @input="
+                        (e) =>
+                          (localDisplay.secondaryFontSize = parseInt(
+                            (e.target as HTMLInputElement).value,
+                          ))
+                      "
+                    />
+                    <div class="range-labels">
+                      <span>70%</span>
+                      <span>200%</span>
+                    </div>
+                  </label>
+                  <label class="form-group">
+                    <span>Timeline zoom</span>
+                    <input
+                      type="range"
+                      :min="PPS_MIN"
+                      :max="PPS_MAX"
+                      step="5"
+                      :value="localDisplay.timelineZoom"
+                      class="range-input"
+                      @input="
+                        (e) =>
+                          (localDisplay.timelineZoom = parseInt(
+                            (e.target as HTMLInputElement).value,
+                          ))
+                      "
+                    />
+                    <div class="range-labels">
+                      <span>Out</span>
+                      <span>In</span>
+                    </div>
+                  </label>
+                </div>
+              </section>
+
+              <section v-show="settingsTab === 'display'" class="section span-half">
+                <div class="section-header">
+                  <h3>Text processing</h3>
+                </div>
+                <div class="form-grid">
+                  <label class="form-group" style="grid-column: 1 / -1">
+                    <span class="label-with-toggle">
+                      <label class="toggle-label">
+                        <input
+                          type="checkbox"
+                          :checked="localDisplay.sentenceCleanRegexEnabled"
+                          @change="
+                            (e) =>
+                              (localDisplay.sentenceCleanRegexEnabled = (
+                                e.target as HTMLInputElement
+                              ).checked)
+                          "
+                        />
+                      </label>
+                      Primary clean regex
+                    </span>
+                    <input
+                      type="text"
+                      :value="localDisplay.sentenceCleanRegex"
+                      :disabled="!localDisplay.sentenceCleanRegexEnabled"
+                      placeholder="e.g. ^\w[\w ]+:\s+ to strip speaker names"
+                      @input="
+                        (e) =>
+                          (localDisplay.sentenceCleanRegex = (e.target as HTMLInputElement).value)
+                      "
+                    />
+                    <small class="field-hint"
+                      >Applied to primary subtitle text. Matches are stripped. Affects display and
+                      Anki export.</small
+                    >
+                  </label>
+                  <label class="form-group" style="grid-column: 1 / -1">
+                    <span class="label-with-toggle">
+                      <label class="toggle-label">
+                        <input
+                          type="checkbox"
+                          :checked="localDisplay.secondaryCleanRegexEnabled"
+                          @change="
+                            (e) =>
+                              (localDisplay.secondaryCleanRegexEnabled = (
+                                e.target as HTMLInputElement
+                              ).checked)
+                          "
+                        />
+                      </label>
+                      Secondary clean regex
+                    </span>
+                    <input
+                      type="text"
+                      :value="localDisplay.secondaryCleanRegex"
+                      :disabled="!localDisplay.secondaryCleanRegexEnabled"
+                      placeholder="e.g. \(.*?\) to strip bracketed notes"
+                      @input="
+                        (e) =>
+                          (localDisplay.secondaryCleanRegex = (e.target as HTMLInputElement).value)
+                      "
+                    />
+                    <small class="field-hint"
+                      >Applied to secondary subtitle text. Matches are stripped. Affects display and
+                      Anki export.</small
+                    >
+                  </label>
+                  <label class="form-group" style="grid-column: 1 / -1">
+                    <span class="label-with-toggle">
+                      <label class="toggle-label">
+                        <input
+                          type="checkbox"
+                          :checked="localDisplay.mediaFilenameRegexEnabled"
+                          @change="
+                            (e) =>
+                              (localDisplay.mediaFilenameRegexEnabled = (
+                                e.target as HTMLInputElement
+                              ).checked)
+                          "
+                        />
+                      </label>
+                      Filename clean regex
+                    </span>
+                    <input
+                      type="text"
+                      :value="localDisplay.mediaFilenameRegex"
+                      :disabled="!localDisplay.mediaFilenameRegexEnabled"
+                      placeholder="Leave empty to use the full filename"
+                      @input="
+                        (e) =>
+                          (localDisplay.mediaFilenameRegex = (e.target as HTMLInputElement).value)
+                      "
+                    />
+                    <small class="field-hint"
+                      >Applied globally to the filename (extension removed) to derive the page
+                      title. Matches are stripped.</small
+                    >
+                  </label>
+                </div>
+              </section>
+
+              <section v-show="settingsTab === 'media'" class="section span-full">
+                <div class="section-header">
+                  <h3>Media configuration</h3>
+                </div>
+                <MediaConfiguration v-model="localMedia" :default-settings="defaultSettings" />
+              </section>
+            </div>
+          </div>
         </div>
       </div>
     </Teleport>
@@ -3230,10 +3307,6 @@
   .icon-btn:hover {
     background: #2a313c;
     color: #fff;
-  }
-
-  .icon-btn.close {
-    line-height: 1;
   }
 
   .main {
@@ -3956,48 +4029,193 @@
     background: #3e4552;
   }
 
-  .modal-overlay {
+  /* ── Full-window settings page ── */
+  .settings-page {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.55);
-    display: flex;
-    align-items: center;
-    justify-content: center;
     z-index: 30;
-    padding: 12px;
-  }
-
-  .modal {
-    background: #12171e;
-    border: 1px solid #2a303a;
-    border-radius: 10px;
-    width: min(640px, 92vw);
-    max-height: 90vh;
+    background: #0b0e12;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
   }
 
-  .modal-header,
-  .modal-footer {
+  .settings-page-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 24px;
+    border-bottom: 1px solid #1f252e;
+    background: #12171e;
+    flex: none;
+  }
+
+  .settings-page-header h2 {
+    margin: 0;
+  }
+
+  .settings-page-header .subtle {
+    color: #c9a054;
+    font-size: 0.9em;
+  }
+
+  .settings-page-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+  }
+
+  /* Left navigation + the selected section group. */
+  .settings-page-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  .settings-nav {
+    flex: none;
+    width: 210px;
+    padding: 14px 10px;
+    border-right: 1px solid #1f252e;
+    background: #0f1318;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+  }
+
+  .settings-nav-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 16px;
-    border-bottom: 1px solid #1f252e;
+    gap: 8px;
+    padding: 9px 12px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #9aa4b2;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
   }
 
-  .modal-footer {
-    border-top: 1px solid #1f252e;
-    border-bottom: none;
+  .settings-nav-item:hover {
+    background: #1a2028;
+    color: #e9edf2;
   }
 
-  .modal-body {
-    padding: 14px 16px 18px;
+  .settings-nav-item.active {
+    background: #1f2731;
+    color: #e9edf2;
+    box-shadow: inset 3px 0 0 #3ddc97;
+  }
+
+  .nav-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+  }
+
+  .nav-dot.ok {
+    background: #3ddc97;
+  }
+
+  .nav-dot.error {
+    background: #ef4444;
+  }
+
+  .nav-dot.warn {
+    background: #c9a054;
+  }
+
+  .settings-page-scroll {
+    flex: 1;
+    min-width: 0;
     overflow-y: auto;
+  }
+
+  /* Two columns: related small sections (MPV + Anki, Display + Text) sit side by
+     side; the rest span the width. */
+  .settings-page-grid {
+    max-width: 1320px;
+    padding: 18px 24px 32px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  .span-full {
+    grid-column: 1 / -1;
+  }
+
+  .span-half {
+    align-self: stretch;
+  }
+
+  /* Word mining: fields on the left, Yomitan guide and card preview pinned beside them. */
+  .word-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 18px;
+    align-items: start;
+  }
+
+  /* No note type yet (so no guide or preview): the fields use the full width. */
+  .word-layout > :only-child {
+    grid-column: 1 / -1;
+  }
+
+  .word-side {
+    position: sticky;
+    top: 12px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  @media (max-width: 1100px) {
+    .word-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .word-side {
+      position: static;
+    }
+  }
+
+  /* Narrow windows: one column, and the navigation becomes a strip under the header. */
+  @media (max-width: 760px) {
+    .settings-page-main {
+      flex-direction: column;
+    }
+
+    .settings-nav {
+      width: auto;
+      flex-direction: row;
+      padding: 6px 10px;
+      border-right: none;
+      border-bottom: 1px solid #1f252e;
+      overflow-x: auto;
+    }
+
+    .settings-nav-item {
+      white-space: nowrap;
+    }
+
+    .settings-nav-item.active {
+      box-shadow: inset 0 -2px 0 #3ddc97;
+    }
+
+    .settings-page-grid {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 12px;
+    }
+
+    .span-half {
+      grid-column: 1 / -1;
+    }
   }
 
   .section {
