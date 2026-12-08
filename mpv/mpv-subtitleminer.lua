@@ -6,6 +6,15 @@ local opts = {
   -- Either adjust settings here OR in script-opts/mpv-subtitleminer.conf
   ports = { 61777, 61778, 61779, 61780, 61781 },
   auto_start = true,
+  -- Load a translation track as mpv's secondary subtitle when a file opens,
+  -- so the web page receives both languages without switching tracks.
+  auto_secondary_sub = true,
+  -- Comma-separated language codes/names, matched against each track's
+  -- language and title (case-insensitive).
+  primary_sub_langs = "ja,jpn,jp,japanese,日本語",
+  secondary_sub_langs = "en,eng,english",
+  -- Draw the secondary subtitle on screen (toggle while watching with Ctrl+e).
+  show_secondary_sub = false,
 }
 
 options.read_options(opts, "mpv-subtitleminer")
@@ -305,6 +314,145 @@ local function toggle_server()
     start_server()
   end
 end
+
+-- ── Automatic primary/secondary subtitle selection ──────────────────────────
+-- mpv decodes the secondary subtitle track even while it is hidden, and the
+-- server streams it to the page's "Secondary" column.
+
+local function split_list(s)
+  local list = {}
+  for item in tostring(s):gmatch("[^,]+") do
+    item = item:gsub("^%s+", ""):gsub("%s+$", "")
+    if item ~= "" then
+      table.insert(list, item:lower())
+    end
+  end
+  return list
+end
+
+local primary_langs = split_list(opts.primary_sub_langs)
+local secondary_langs = split_list(opts.secondary_sub_langs)
+
+-- True if the track's language code or title matches one of `langs`.
+local function track_matches(track, langs)
+  local lang = (track.lang or ""):lower()
+  local title = (track.title or ""):lower()
+  for _, want in ipairs(langs) do
+    if lang == want or lang:sub(1, #want + 1) == want .. "-" then
+      return true
+    end
+    -- Names like "english" may only appear in the title; skip short codes
+    -- there so "en" doesn't match any title containing those letters.
+    if #want >= 4 and title:find(want, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Best text subtitle track for `langs`, preferring full dialogue tracks over
+-- forced / "Signs & Songs" ones. `exclude_id` is skipped.
+local function find_sub_track(tracks, langs, exclude_id)
+  local best, best_score
+  for _, track in ipairs(tracks) do
+    if track.type == "sub" and not track.image and track.id ~= exclude_id
+        and track_matches(track, langs) then
+      local title = (track.title or ""):lower()
+      local score = 0
+      if track.forced then score = score - 2 end
+      if title:find("sign", 1, true) or title:find("song", 1, true) then score = score - 2 end
+      if not best or score > best_score then
+        best, best_score = track, score
+      end
+    end
+  end
+  return best
+end
+
+local function find_track_by_id(tracks, id)
+  for _, track in ipairs(tracks) do
+    if track.type == "sub" and track.id == id then
+      return track
+    end
+  end
+  return nil
+end
+
+local function describe(track)
+  return "#" .. track.id .. " " .. (track.title or track.lang or "")
+end
+
+local function auto_select_subtitles()
+  if not opts.auto_secondary_sub then
+    return
+  end
+  local tracks = mp.get_property_native("track-list") or {}
+
+  -- Primary: switch to the study language if a different language is showing.
+  local sid = mp.get_property_native("sid")
+  local current = type(sid) == "number" and find_track_by_id(tracks, sid) or nil
+  if not current or not track_matches(current, primary_langs) then
+    local primary = find_sub_track(tracks, primary_langs, nil)
+    if primary then
+      mp.set_property_native("sid", primary.id)
+      sid = primary.id
+      mp.msg.info("Primary subtitle: " .. describe(primary))
+    end
+  end
+
+  -- Secondary: only fill it in if nothing is set (respects manual choices and
+  -- watch-later resumes).
+  local secondary_sid = mp.get_property_native("secondary-sid")
+  if type(secondary_sid) ~= "number" then
+    local secondary = find_sub_track(tracks, secondary_langs, sid)
+    if secondary then
+      mp.set_property_native("secondary-sid", secondary.id)
+      mp.set_property_native("secondary-sub-visibility", opts.show_secondary_sub)
+      mp.msg.info("Secondary subtitle: " .. describe(secondary)
+        .. (opts.show_secondary_sub and "" or " (hidden)"))
+    end
+  end
+end
+
+-- Re-check whenever a subtitle track is added after the file opened (e.g. a
+-- Japanese .ass dragged onto the window, or loaded with sub-add). Only an
+-- increase in the number of subtitle tracks triggers this, so switching tracks
+-- by hand is never overridden.
+local sub_track_count = 0
+
+local function count_sub_tracks(tracks)
+  local n = 0
+  for _, track in ipairs(tracks or {}) do
+    if track.type == "sub" then n = n + 1 end
+  end
+  return n
+end
+
+mp.register_event("file-loaded", function()
+  sub_track_count = count_sub_tracks(mp.get_property_native("track-list"))
+  auto_select_subtitles()
+end)
+
+mp.observe_property("track-list", "native", function(_, tracks)
+  local n = count_sub_tracks(tracks)
+  local added = n > sub_track_count
+  sub_track_count = n
+  if added and mp.get_property_native("time-pos") ~= nil then
+    auto_select_subtitles()
+  end
+end)
+
+local function toggle_secondary_visibility()
+  if type(mp.get_property_native("secondary-sid")) ~= "number" then
+    mp.osd_message("No secondary subtitle loaded", 2)
+    return
+  end
+  local visible = not mp.get_property_native("secondary-sub-visibility")
+  mp.set_property_native("secondary-sub-visibility", visible)
+  mp.osd_message("Secondary subtitle: " .. (visible and "shown" or "hidden"), 2)
+end
+
+mp.add_key_binding("Ctrl+e", "toggle-secondary-sub", toggle_secondary_visibility)
 
 if opts.auto_start then
   mp.add_timeout(1, function()

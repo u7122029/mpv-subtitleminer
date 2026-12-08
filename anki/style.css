@@ -1,0 +1,167 @@
+/* Shared styling for the Subminer Word / Subminer Sentence note types. */
+
+.card {
+  font-family: 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', sans-serif;
+  font-size: 20px;
+  line-height: 1.5;
+  text-align: center;
+  color: #1d2129;
+  background: #fafafa;
+  padding: 16px;
+}
+
+.card.nightMode {
+  color: #e6e9ee;
+  background: #1f2329;
+}
+
+.wrap {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.expression {
+  font-size: 48px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+}
+
+.reading {
+  font-size: 30px;
+  margin: 4px 0;
+}
+
+.reading rt {
+  font-size: 0.55em;
+}
+
+.pitch {
+  margin: 4px 0 8px;
+}
+
+.sentence {
+  font-size: 26px;
+  margin: 12px 0;
+}
+
+/* Yomitan bolds the looked-up word; the app keeps that bold when it rewrites the sentence. */
+.sentence b {
+  color: #d9480f;
+}
+
+.nightMode .sentence b {
+  color: #ff922b;
+}
+
+.translation {
+  font-size: 18px;
+  color: #5c6370;
+  margin: 8px 0;
+}
+
+.nightMode .translation {
+  color: #a6adbb;
+}
+
+.glossary {
+  text-align: left;
+  font-size: 17px;
+  margin: 12px auto;
+  max-width: 640px;
+}
+
+.glossary ul,
+.glossary ol {
+  margin: 4px 0;
+  padding-left: 1.4em;
+}
+
+.picture img {
+  max-width: 100%;
+  max-height: 360px;
+  border-radius: 6px;
+  margin-top: 12px;
+}
+
+.audio {
+  margin: 6px 0;
+}
+
+/* Further examples appended by the app: one .ex block per example, each with its own
+   sentence, translation, audio and screenshot. */
+.more-examples {
+  margin-top: 18px;
+  text-align: left;
+}
+
+.more-examples-title {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #8a919e;
+  margin-bottom: 6px;
+}
+
+.more-examples .ex {
+  border-left: 3px solid #d9480f;
+  padding: 6px 0 6px 12px;
+  margin: 10px 0;
+}
+
+.nightMode .more-examples .ex {
+  border-left-color: #ff922b;
+}
+
+.more-examples .ex-sentence {
+  font-size: 22px;
+}
+
+.more-examples .ex-sentence b {
+  color: #d9480f;
+}
+
+.nightMode .more-examples .ex-sentence b {
+  color: #ff922b;
+}
+
+.more-examples .ex-translation {
+  font-size: 16px;
+  color: #5c6370;
+  margin-top: 2px;
+}
+
+.nightMode .more-examples .ex-translation {
+  color: #a6adbb;
+}
+
+.more-examples .ex-media {
+  margin-top: 4px;
+}
+
+.more-examples .ex-media img {
+  max-width: 100%;
+  max-height: 240px;
+  border-radius: 6px;
+  margin-top: 6px;
+}
+
+.notes {
+  font-size: 16px;
+  margin-top: 12px;
+}
+
+.source {
+  font-size: 13px;
+  color: #8a919e;
+  margin-top: 14px;
+}
+
+hr#answer {
+  border: none;
+  border-top: 1px solid #d0d4da;
+  margin: 16px 0;
+}
+
+.nightMode hr#answer {
+  border-top-color: #3a404a;
+}

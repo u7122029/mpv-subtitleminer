@@ -30,7 +30,7 @@ interface AnkiActionResponse<T = JsonValue> {
   error: string | null
 }
 
-interface NoteInfo {
+export interface NoteInfo {
   noteId: number
   modelName: string
   tags: string[]
@@ -132,6 +132,22 @@ export async function getModelsWithFields(): Promise<Record<string, string[]>> {
 }
 
 /**
+ * Get a note type's card templates, keyed by card name
+ */
+export async function getModelTemplates(
+  modelName: string,
+): Promise<Record<string, { Front: string; Back: string }>> {
+  return invoke<Record<string, { Front: string; Back: string }>>('modelTemplates', { modelName })
+}
+
+/**
+ * Get a note type's shared card CSS
+ */
+export async function getModelStyling(modelName: string): Promise<{ css: string }> {
+  return invoke<{ css: string }>('modelStyling', { modelName })
+}
+
+/**
  * Get the list of all deck names
  */
 export async function deckNames(): Promise<string[]> {
@@ -204,17 +220,16 @@ export async function addTags(noteIds: number[], tags: string): Promise<null> {
  * @param count Number of recent notes to fetch
  * @param modelName Optional filter by note type
  */
-async function getRecentNotes(count: number = 10, modelName?: string): Promise<NoteInfo[]> {
-  let query = 'added:1'
-  if (modelName) {
-    query = `"note:${modelName}" added:1`
-  }
-
-  const noteIds = await findNotes(query)
+async function getRecentNotes(
+  count: number = 10,
+  modelName?: string,
+  deck?: string,
+): Promise<NoteInfo[]> {
+  const scope = scopeQuery(modelName, deck)
+  const noteIds = await findNotes(`${scope} added:1`.trim())
   if (noteIds.length === 0) {
     // Try last 7 days
-    query = modelName ? `"note:${modelName}" added:7` : 'added:7'
-    const weekNoteIds = await findNotes(query)
+    const weekNoteIds = await findNotes(`${scope} added:7`.trim())
     if (weekNoteIds.length === 0) return []
     const recentIds = [...weekNoteIds].sort((a, b) => a - b).slice(-count)
     return getNotesInfo(recentIds)
@@ -227,9 +242,61 @@ async function getRecentNotes(count: number = 10, modelName?: string): Promise<N
 /**
  * Find the last added note of a specific type
  */
-export async function getLastNote(modelName?: string): Promise<NoteInfo | null> {
-  const notes = await getRecentNotes(1, modelName)
+export async function getLastNote(modelName?: string, deck?: string): Promise<NoteInfo | null> {
+  const notes = await getRecentNotes(1, modelName, deck)
   return notes[0] ?? null
+}
+
+/**
+ * Get a single note by id, or null if it no longer exists
+ */
+export async function getNote(noteId: number): Promise<NoteInfo | null> {
+  const [info] = await getNotesInfo([noteId])
+  // notesInfo returns an empty object for ids that don't exist.
+  return info && info.noteId ? info : null
+}
+
+/** Escape characters Anki search treats specially (quotes, wildcards, field separator). */
+function escapeSearch(value: string): string {
+  return value.replace(/[\\"*_:]/g, (c) => `\\${c}`)
+}
+
+/** Search restricted to a note type and (optionally) a deck, including subdecks. */
+function scopeQuery(modelName?: string, deck?: string): string {
+  const parts: string[] = []
+  if (modelName) parts.push(`"note:${escapeSearch(modelName)}"`)
+  if (deck) parts.push(`"deck:${escapeSearch(deck)}"`)
+  return parts.join(' ')
+}
+
+/**
+ * Search notes of a note type (optionally within a deck), newest first. `text` is
+ * matched as a substring of any field; empty `text` lists the newest notes.
+ */
+export async function searchNotes(
+  modelName: string,
+  deck: string,
+  text: string,
+  limit = 50,
+): Promise<NoteInfo[]> {
+  const terms = text.trim() ? [`"${escapeSearch(text.trim())}"`] : []
+  const query = [scopeQuery(modelName, deck), ...terms].join(' ').trim()
+  const noteIds = await findNotes(query)
+  const newest = [...noteIds].sort((a, b) => b - a).slice(0, limit)
+  if (newest.length === 0) return []
+  const infos = await getNotesInfo(newest)
+  return infos.sort((a, b) => b.noteId - a.noteId)
+}
+
+/**
+ * Find the newest note of a note type, however old it is
+ */
+export async function getNewestNoteOfType(modelName: string): Promise<NoteInfo | null> {
+  const noteIds = await findNotes(scopeQuery(modelName))
+  if (noteIds.length === 0) return null
+  const newest = Math.max(...noteIds)
+  const [info] = await getNotesInfo([newest])
+  return info ?? null
 }
 
 /**

@@ -1,6 +1,10 @@
 <script setup lang="ts">
   import FieldSelect from './components/FieldSelect.vue'
   import MediaConfiguration from './components/MediaConfiguration.vue'
+  import NotePreview from './components/NotePreview.vue'
+  import YomitanFieldGuide from './components/YomitanFieldGuide.vue'
+  import TargetCardPicker from './components/TargetCardPicker.vue'
+  import type { PickedCard } from './types/anki'
   import {
     computed,
     nextTick,
@@ -24,6 +28,8 @@
     WordCardSettings,
   } from './types/settings'
   import { preserveHtmlTags } from './utils/htmlUtils'
+  import { suggestYomitanMarker } from './utils/yomitanMarkers'
+  import { formatAge } from './utils/time'
 
   const DEFAULT_PORTS = [61777, 61778, 61779, 61780, 61781]
 
@@ -33,12 +39,14 @@
   const defaultSettings: Settings = {
     anki: {
       word: {
+        deck: '',
         noteType: '',
         frontField: '',
         sentenceField: '',
         secondaryField: '',
         audioField: '',
         imageField: '',
+        extraExamplesField: '',
         maxCardAgeMinutes: 5,
         tags: ['mpv-subtitleminer'],
       },
@@ -86,6 +94,10 @@
     },
   }
 
+  // Set when stored word settings predate the extra-examples field, so it can be
+  // auto-detected once the note type's fields are known (see loadModels).
+  let guessExtraExamplesField = false
+
   function loadSettings(): Settings {
     try {
       const stored = localStorage.getItem(STORAGE_KEY)
@@ -96,6 +108,7 @@
           anki?: Partial<Settings['anki']> & Partial<WordCardSettings>
         }
         const parsed = JSON.parse(stored) as StoredSettings
+        guessExtraExamplesField = !!parsed.anki?.word && !('extraExamplesField' in parsed.anki.word)
         // One-time migration of the pre-split flat shape into `word`.
         const legacyWord =
           parsed.anki && !parsed.anki.word && parsed.anki.noteType !== undefined
@@ -211,6 +224,10 @@
     }
   }
 
+  // Check Anki once on startup too (not only when Settings opens), so note types, decks
+  // and the one-time settings migration below are ready before the first card is mined.
+  onMounted(() => void testConnection())
+
   async function loadModels() {
     if (loadingModels.value) return
 
@@ -221,6 +238,19 @@
       const [models, decks] = await Promise.all([anki.getModelsWithFields(), anki.deckNames()])
       modelsWithFields.value = models
       deckNamesList.value = [...decks].sort()
+
+      // One-time: fill in the extra-examples field for settings saved before it existed.
+      const word = settings.value.anki.word
+      if (guessExtraExamplesField && word.noteType) {
+        guessExtraExamplesField = false
+        const guess = guessField(fieldsFor(word.noteType), wordFieldGuesses.extraExamplesField)
+        if (guess) {
+          settings.value.anki.word.extraExamplesField = guess
+          if (localSettings.value.word.noteType === word.noteType) {
+            onCardChange('word', 'extraExamplesField', guess)
+          }
+        }
+      }
     } catch (err) {
       modelsError.value = err instanceof Error ? err.message : 'Failed to load models'
     } finally {
@@ -241,7 +271,12 @@
   type FieldRow<K> = { key: K; label: string; emptyLabel: string; hint?: string }
 
   const wordFieldRows: FieldRow<
-    'frontField' | 'sentenceField' | 'secondaryField' | 'audioField' | 'imageField'
+    | 'frontField'
+    | 'sentenceField'
+    | 'secondaryField'
+    | 'audioField'
+    | 'imageField'
+    | 'extraExamplesField'
   >[] = [
     {
       key: 'frontField',
@@ -263,6 +298,12 @@
     },
     { key: 'audioField', label: 'Audio field', emptyLabel: "Don't update" },
     { key: 'imageField', label: 'Image field', emptyLabel: "Don't update" },
+    {
+      key: 'extraExamplesField',
+      label: 'Extra examples field',
+      emptyLabel: 'Append to the fields above',
+      hint: 'Where further sentences go when a card already has one',
+    },
   ]
 
   const sentenceFieldRows: FieldRow<
@@ -311,17 +352,51 @@
     onCardChange(section, 'tags', parseTags(raw))
   }
 
+  // Field names auto-selected when a note type is picked, in priority order. Matching
+  // ignores case, spaces, "_" and "-". The first names match anki/README.md's note types.
+  const wordFieldGuesses: Record<(typeof wordFieldRows)[number]['key'], string[]> = {
+    frontField: ['Expression', 'Word', 'Vocab', 'Term', 'Front'],
+    sentenceField: ['Sentence', 'Example'],
+    secondaryField: ['SentenceTranslation', 'SentenceMeaning', 'SentenceEnglish', 'Translation'],
+    audioField: ['SentenceAudio'],
+    imageField: ['Picture', 'Image', 'Screenshot'],
+    extraExamplesField: ['MoreExamples', 'ExtraExamples', 'MoreSentences', 'Examples'],
+  }
+  const sentenceFieldGuesses: Record<(typeof sentenceFieldRows)[number]['key'], string[]> = {
+    primaryField: ['Sentence', 'Front', 'Text', 'Expression'],
+    secondaryField: ['Translation', 'SentenceTranslation', 'Meaning', 'Back'],
+    audioField: ['Audio', 'SentenceAudio', 'Sound'],
+    imageField: ['Picture', 'Image', 'Screenshot'],
+    metadataField: ['Source', 'Metadata'],
+  }
+
+  const normalizeFieldName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '')
+
+  function guessField(fields: string[], candidates: string[]): string {
+    for (const candidate of candidates) {
+      const match = fields.find((f) => normalizeFieldName(f) === normalizeFieldName(candidate))
+      if (match) return match
+    }
+    return ''
+  }
+
   function onCardModelChange(section: CardSection, value: string) {
     onCardChange(section, 'noteType', value)
+    const fields = fieldsFor(value)
     if (section === 'word') {
       for (const row of wordFieldRows) {
-        onCardChange('word', row.key, '')
+        onCardChange('word', row.key, guessField(fields, wordFieldGuesses[row.key]))
       }
     } else {
       for (const row of sentenceFieldRows) {
-        onCardChange('sentence', row.key, '')
+        onCardChange('sentence', row.key, guessField(fields, sentenceFieldGuesses[row.key]))
       }
     }
+  }
+
+  // Re-run the guesses for the current note type (button next to the field pickers).
+  function autoMapFields(section: CardSection) {
+    onCardModelChange(section, localSettings.value[section].noteType)
   }
 
   function saveSettings() {
@@ -826,6 +901,112 @@
     const { secondaryCleanRegex, secondaryCleanRegexEnabled } = settings.value.display
     return applyCleanRegex(text, secondaryCleanRegex, secondaryCleanRegexEnabled)
   }
+
+  // ── Word-card preview (Settings → Word mining) ──────────────────────────────────────
+  // The preview renders the latest note of the chosen type (the note the miner would
+  // update) with example sentence/audio/image values laid over the mapped fields.
+  const wordPreviewBaseNote = ref<anki.NoteInfo | null>(null)
+  const wordPreviewBaseLoading = ref(false)
+
+  async function loadWordPreviewBaseNote() {
+    const noteType = localSettings.value.word.noteType
+    wordPreviewBaseNote.value = null
+    if (!showSettings.value || !noteType || connectionStatus.value !== 'connected') return
+    wordPreviewBaseLoading.value = true
+    try {
+      const note = await anki.getNewestNoteOfType(noteType)
+      // Drop a late response for a note type that is no longer selected.
+      if (localSettings.value.word.noteType === noteType) wordPreviewBaseNote.value = note
+    } catch {
+      // No base note: the preview falls back to placeholders.
+    } finally {
+      wordPreviewBaseLoading.value = false
+    }
+  }
+
+  watch(
+    [showSettings, () => localSettings.value.word.noteType, connectionStatus],
+    () => void loadWordPreviewBaseNote(),
+  )
+
+  const PREVIEW_IMAGE_PLACEHOLDER =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">' +
+        '<rect width="320" height="180" fill="#3a4250"/>' +
+        '<text x="160" y="96" font-family="sans-serif" font-size="20" fill="#cfd7e3"' +
+        ' text-anchor="middle">Screenshot</text></svg>',
+    )
+
+  const lastOf = <T,>(list: T[]): T | undefined => list[list.length - 1]
+
+  const wordPreviewExample = computed(() => {
+    const primary = lastOf(primaryMessages.value)
+    const secondary = lastOf(secondaryMessages.value)
+    const withThumb = lastOf(messages.value.filter((m) => m.thumbnail))
+    const imageSrc = withThumb?.thumbnail
+      ? `data:image/${settings.value.media.imageFormat};base64,${withThumb.thumbnail}`
+      : PREVIEW_IMAGE_PLACEHOLDER
+    return {
+      sentence:
+        (primary && cleanSentence(primary.subtitle)) ||
+        'Example sentence from the primary subtitle track.',
+      secondary:
+        (secondary && cleanSecondary(secondary.subtitle)) ||
+        'Example sentence from the secondary subtitle track.',
+      audio: '[sound:mpv_subtitleminer_example.mp3]',
+      image: `<img src="${imageSrc}">`,
+    }
+  })
+
+  // Mirrors the field updates sendSelectionToAnki makes, against the base note.
+  const wordPreviewFields = computed(() => {
+    const word = localSettings.value.word
+    const base = wordPreviewBaseNote.value
+    const example = wordPreviewExample.value
+    const fields: Record<string, string> = {}
+    for (const name of fieldsFor(word.noteType)) {
+      // Without a real card, Yomitan-filled fields show sample word data, the rest their names.
+      fields[name] = base
+        ? (base.fields[name]?.value ?? '')
+        : (suggestYomitanMarker(name)?.sample ?? `‹${name}›`)
+    }
+    const existing = (name: string) => (base ? (base.fields[name]?.value ?? '') : '')
+    if (word.sentenceField) {
+      fields[word.sentenceField] = preserveHtmlTags(existing(word.sentenceField), example.sentence)
+    }
+    if (word.secondaryField) {
+      fields[word.secondaryField] = preserveHtmlTags(
+        existing(word.secondaryField),
+        example.secondary,
+      )
+    }
+    if (word.audioField) fields[word.audioField] = example.audio
+    if (word.imageField) fields[word.imageField] = example.image
+    if (word.extraExamplesField) {
+      // Show what a further example looks like, after any the card already has.
+      fields[word.extraExamplesField] =
+        existing(word.extraExamplesField) +
+        '<div class="ex">' +
+        '<div class="ex-sentence">ご飯を<b>食べ</b>に行こう</div>' +
+        '<div class="ex-translation">Let\'s go eat.</div>' +
+        `<div class="ex-media">${example.audio}</div>` +
+        '</div>'
+    }
+    return fields
+  })
+
+  const wordPreviewMapped = computed(() => {
+    const word = localSettings.value.word
+    return wordFieldRows
+      .filter((row) => row.key !== 'frontField' && word[row.key])
+      .map((row) => ({ label: row.label.replace(/ field$/, ''), field: word[row.key] }))
+  })
+
+  // Note fields this app writes on word cards, for the Yomitan setup guide.
+  const wordAppFields = computed(() =>
+    Object.fromEntries(wordPreviewMapped.value.map((m) => [m.field, m.label])),
+  )
   const currentAudio = ref<HTMLAudioElement | null>(null)
   const pendingAudioRange = ref<{
     startId: number
@@ -1049,7 +1230,27 @@
     return primaryMessages.value.filter((m) => selectedMessages.value.has(m.uid))
   }
 
+  // When only primary lines are selected, the secondary (translation) lines that line up
+  // with them in time are used automatically: a secondary line matches if its midpoint
+  // falls within the primary selection's span (plus a little slack for timing drift).
+  // Clicking any secondary line switches to that manual selection instead.
+  const AUTO_MATCH_SLACK_SEC = 0.3
+  const autoSecondaryMatches = computed((): SubtitleMessage[] => {
+    if (selectedSecondary.value.size > 0 || selectedMessages.value.size === 0) return []
+    const primary = getSelectedMessages()
+    if (primary.length === 0) return []
+    const start = Math.min(...primary.map((m) => m.sub_start)) - AUTO_MATCH_SLACK_SEC
+    const end = Math.max(...primary.map((m) => m.sub_end)) + AUTO_MATCH_SLACK_SEC
+    return secondaryMessages.value.filter((m) => {
+      const mid = (m.sub_start + m.sub_end) / 2
+      return mid >= start && mid <= end
+    })
+  })
+  const autoSecondaryUids = computed(() => new Set(autoSecondaryMatches.value.map((m) => m.uid)))
+  const isAutoSecondary = (uid: string) => autoSecondaryUids.value.has(uid)
+
   const getSelectedSecondaryMessages = (): SubtitleMessage[] => {
+    if (selectedSecondary.value.size === 0) return autoSecondaryMatches.value
     return secondaryMessages.value.filter((m) => selectedSecondary.value.has(m.uid))
   }
 
@@ -1088,19 +1289,128 @@
     return key ? !!loadingMedia.value[key] : false
   })
 
-  const updateTargetCardPreview = async () => {
-    if (
-      (selectedMessages.value.size === 0 && selectedSecondary.value.size === 0) ||
-      !ankiConfigured.value
-    ) {
+  const hasSelection = computed(
+    () => selectedMessages.value.size > 0 || selectedSecondary.value.size > 0,
+  )
+
+  // Target card metadata for the selection bar: when it was made (note ids are creation
+  // timestamps in ms) and any lookup error, so the bar can explain a disabled/failed send.
+  const targetCardNoteId = ref<number | null>(null)
+  const targetCardError = ref<string | null>(null)
+  const nowMs = ref(Date.now())
+
+  const targetCardAgeMinutes = computed(() =>
+    targetCardNoteId.value === null ? null : (nowMs.value - targetCardNoteId.value) / 60000,
+  )
+  const targetCardTooOld = computed(() => {
+    const max = settings.value.anki.word.maxCardAgeMinutes ?? 5
+    const age = targetCardAgeMinutes.value
+    return max > 0 && age !== null && age > max
+  })
+
+  // A card picked by hand in the selection bar's target picker; null = newest card.
+  // Cleared after a successful add (so the next sentence goes back to the newest card)
+  // and whenever the word note type or deck changes.
+  const pickedTarget = ref<PickedCard | null>(null)
+  watch(
+    () => [settings.value.anki.word.noteType, settings.value.anki.word.deck],
+    () => (pickedTarget.value = null),
+  )
+
+  // Summary of the automatic (newest-card) target for the picker.
+  const autoTargetLabel = computed(() => {
+    const { noteType, deck, maxCardAgeMinutes } = settings.value.anki.word
+    if (loadingTargetCard.value && !targetCardPreview.value) return 'looking for your newest card…'
+    if (!targetCardPreview.value || targetCardAgeMinutes.value === null) {
+      return `no ${noteType} card${deck ? ` in ${deck}` : ''} in the last 7 days`
+    }
+    const age = formatAge(targetCardAgeMinutes.value)
+    return targetCardTooOld.value
+      ? `“${targetCardPreview.value}”, made ${age}: over the ${maxCardAgeMinutes} min limit, pick a card instead`
+      : `“${targetCardPreview.value}”, made ${age}`
+  })
+  const autoTargetWarning = computed(() => !targetCardPreview.value || targetCardTooOld.value)
+
+  // Full contents of the automatic (newest) target and of the hand-picked one, kept
+  // current by the poll below. Used to decide between filling the card and adding a
+  // further example.
+  const autoTargetNote = ref<anki.NoteInfo | null>(null)
+  const pickedTargetNote = ref<anki.NoteInfo | null>(null)
+  const effectiveTargetNote = computed(() =>
+    pickedTarget.value ? pickedTargetNote.value : autoTargetNote.value,
+  )
+
+  // ── Fill vs. add-another-example ─────────────────────────────────────────────────────
+  // "fill": write the card's main sentence/translation/audio/image fields (first example).
+  // "append": keep them and add this selection as one more example.
+  // A card the app has already mined (it has a translation, audio, image or extra
+  // example) defaults to "append"; a fresh Yomitan card defaults to "fill". The user can
+  // override per card from the selection bar.
+  type ExampleMode = 'fill' | 'append'
+
+  const fieldHasContent = (note: anki.NoteInfo, field: string) =>
+    !!field && (note.fields[field]?.value ?? '').replace(/&nbsp;|\s/g, '') !== ''
+
+  function isAlreadyMined(note: anki.NoteInfo): boolean {
+    const { secondaryField, audioField, imageField, extraExamplesField } = settings.value.anki.word
+    return [secondaryField, audioField, imageField, extraExamplesField].some((f) =>
+      fieldHasContent(note, f),
+    )
+  }
+
+  // Number of examples the card holds: the main one plus any extra ones.
+  function exampleCount(note: anki.NoteInfo): number {
+    if (!isAlreadyMined(note)) return 0
+    const { sentenceField, extraExamplesField } = settings.value.anki.word
+    if (extraExamplesField) {
+      const extra = note.fields[extraExamplesField]?.value ?? ''
+      return 1 + (extra.match(/class="ex"/g) ?? []).length
+    }
+    const sentence = sentenceField ? (note.fields[sentenceField]?.value ?? '') : ''
+    return 1 + (sentence.match(/<br\s*\/?>/gi) ?? []).length
+  }
+
+  const exampleModeOverride = ref<ExampleMode | null>(null)
+  watch(
+    () => effectiveTargetNote.value?.noteId,
+    () => (exampleModeOverride.value = null),
+  )
+  const defaultExampleMode = (note: anki.NoteInfo | null): ExampleMode =>
+    note && isAlreadyMined(note) ? 'append' : 'fill'
+  const exampleMode = computed<ExampleMode>(
+    () => exampleModeOverride.value ?? defaultExampleMode(effectiveTargetNote.value),
+  )
+  const nextExampleNumber = computed(() =>
+    effectiveTargetNote.value ? exampleCount(effectiveTargetNote.value) + 1 : 1,
+  )
+
+  watch(pickedTarget, () => void updateTargetCardPreview(true))
+
+  // `quiet` refreshes (the periodic poll) don't flash the "Loading card..." state.
+  const updateTargetCardPreview = async (quiet = false) => {
+    nowMs.value = Date.now()
+    if (!hasSelection.value || !ankiConfigured.value) {
       targetCardPreview.value = null
+      targetCardNoteId.value = null
+      targetCardError.value = null
+      autoTargetNote.value = null
+      pickedTargetNote.value = null
       return
     }
 
-    loadingTargetCard.value = true
+    if (!quiet) loadingTargetCard.value = true
     try {
-      const { noteType, frontField } = settings.value.anki.word
-      const targetNote = await anki.getLastNote(noteType)
+      const { noteType, deck, frontField } = settings.value.anki.word
+      const picked = pickedTarget.value
+      const [targetNote, pickedNote] = await Promise.all([
+        anki.getLastNote(noteType, deck),
+        picked ? anki.getNote(picked.noteId) : Promise.resolve(null),
+      ])
+      autoTargetNote.value = targetNote
+      // Ignore a late response for a card that is no longer the picked one.
+      if (pickedTarget.value?.noteId === picked?.noteId) pickedTargetNote.value = pickedNote
+      targetCardError.value = null
+      targetCardNoteId.value = targetNote?.noteId ?? null
 
       if (targetNote) {
         let preview = ''
@@ -1122,8 +1432,12 @@
       } else {
         targetCardPreview.value = null
       }
-    } catch {
+    } catch (err) {
       targetCardPreview.value = null
+      targetCardNoteId.value = null
+      autoTargetNote.value = null
+      pickedTargetNote.value = null
+      targetCardError.value = err instanceof Error ? err.message : 'Could not reach Anki'
     } finally {
       loadingTargetCard.value = false
     }
@@ -1134,6 +1448,22 @@
     () => updateTargetCardPreview(),
     { immediate: true },
   )
+
+  // While something is selected, keep re-checking for the target card, so a card made
+  // in Yomitan after selecting the lines shows up without reselecting, and the age stays
+  // current.
+  let targetCardPoll: ReturnType<typeof setInterval> | undefined
+  watch(
+    () => hasSelection.value && ankiConfigured.value,
+    (active) => {
+      clearInterval(targetCardPoll)
+      targetCardPoll = active
+        ? setInterval(() => void updateTargetCardPreview(true), 3000)
+        : undefined
+    },
+    { immediate: true },
+  )
+  onBeforeUnmount(() => clearInterval(targetCardPoll))
 
   const getAudioParams = () => {
     const media = showSettings.value ? localMedia.value : settings.value.media
@@ -1414,56 +1744,154 @@
     }
   }
 
+  const escapeHtml = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+  // Bold the looked-up word in a further example: reuse the bold markup Yomitan put in
+  // the card's main sentence (e.g. <b>拾っ</b>) when that text recurs, otherwise bold the
+  // card's front (dictionary form) if it appears verbatim.
+  function highlightInExample(note: anki.NoteInfo, sentenceHtml: string): string {
+    const { sentenceField, frontField } = settings.value.anki.word
+    const mainSentence = sentenceField ? (note.fields[sentenceField]?.value ?? '') : ''
+    const withBold = preserveHtmlTags(mainSentence, sentenceHtml)
+    if (/<b>/i.test(withBold)) return withBold
+    const front = frontField
+      ? (note.fields[frontField]?.value ?? '').replace(/<[^>]*>/g, '').trim()
+      : ''
+    const at = front ? sentenceHtml.indexOf(front) : -1
+    if (at === -1) return sentenceHtml
+    return `${sentenceHtml.slice(0, at)}<b>${front}</b>${sentenceHtml.slice(at + front.length)}`
+  }
+
+  // Field updates that add the selection to `note` as one more example, leaving its
+  // existing examples untouched.
+  function buildAppendUpdates(
+    note: anki.NoteInfo,
+    sentence: string,
+    translation: string,
+    audio: string,
+    image: string,
+  ): Record<string, string> {
+    const { sentenceField, secondaryField, audioField, imageField, extraExamplesField } =
+      settings.value.anki.word
+    const sentenceHtml = sentence ? highlightInExample(note, escapeHtml(sentence)) : ''
+    const translationHtml = translation ? escapeHtml(translation) : ''
+    const existing = (field: string) => note.fields[field]?.value ?? ''
+    const updates: Record<string, string> = {}
+
+    if (extraExamplesField) {
+      // One self-contained block per example: sentence, translation, audio, screenshot.
+      let block = '<div class="ex">'
+      if (sentenceHtml) block += `<div class="ex-sentence">${sentenceHtml}</div>`
+      if (translationHtml) block += `<div class="ex-translation">${translationHtml}</div>`
+      if (audio || image) block += `<div class="ex-media">${audio}${image}</div>`
+      block += '</div>'
+      if (block !== '<div class="ex"></div>') {
+        updates[extraExamplesField] = existing(extraExamplesField) + block
+      }
+      return updates
+    }
+
+    // No extra-examples field: append to each field on a new line.
+    const append = (field: string, value: string, separator: string) => {
+      if (!field || !value) return
+      const current = existing(field)
+      updates[field] = fieldHasContent(note, field) ? current + separator + value : value
+    }
+    append(sentenceField, sentenceHtml, '<br>')
+    append(secondaryField, translationHtml, '<br>')
+    append(audioField, audio, ' ')
+    append(imageField, image, '<br>')
+    return updates
+  }
+
   const sendSelectionToAnki = async () => {
     if (!ankiConfigured.value) return
+    let successMessage = ''
     await runCardFlow(
       'Failed to add to Anki',
-      (count) => `Added ${count} subtitle(s) to Anki`,
+      (count) => successMessage || `Added ${count} subtitle(s) to Anki`,
       async ({ primaryMsgs, secondaryMsgs, first, last, mediaId }) => {
         const { sentenceField, secondaryField, audioField, imageField } = settings.value.anki.word
 
-        const targetNote = await anki.getLastNote(settings.value.anki.word.noteType)
+        const picked = pickedTarget.value
+        const targetNote = picked
+          ? await anki.getNote(picked.noteId)
+          : await anki.getLastNote(settings.value.anki.word.noteType, settings.value.anki.word.deck)
         if (!targetNote) {
-          throw new Error('No target card found in Anki')
+          if (picked) pickedTarget.value = null
+          throw new Error(
+            picked
+              ? `The picked card “${picked.label}” no longer exists in Anki`
+              : 'No target card found in Anki',
+          )
         }
 
+        // The age limit guards the automatic "newest card" choice against adding to a
+        // stale card by accident; a card picked by hand is used whatever its age.
         const maxAgeMinutes = settings.value.anki.word.maxCardAgeMinutes ?? 5
-        if (maxAgeMinutes > 0) {
+        if (!picked && maxAgeMinutes > 0) {
           const thresholdMs = maxAgeMinutes * 60000
 
           if (Date.now() - targetNote.noteId > thresholdMs) {
             throw new Error(
-              `Cannot add to card: The latest card is too old (> ${maxAgeMinutes} minutes).`,
+              `The newest card is too old (> ${maxAgeMinutes} minutes). Pick the card from the target list instead.`,
             )
           }
         }
 
+        // Decide against the card as it is now, unless the user chose a mode explicitly.
+        const mode = exampleModeOverride.value ?? defaultExampleMode(targetNote)
         const fieldUpdates: Record<string, string> = {}
-
-        if (sentenceField && primaryMsgs.length > 0) {
-          const existing = targetNote.fields[sentenceField]?.value ?? ''
-          fieldUpdates[sentenceField] = preserveHtmlTags(
-            existing,
-            joinCleaned(primaryMsgs, cleanSentence),
-          )
-        }
-
-        if (secondaryField && secondaryMsgs.length > 0) {
-          const existing = targetNote.fields[secondaryField]?.value ?? ''
-          fieldUpdates[secondaryField] = preserveHtmlTags(
-            existing,
-            joinCleaned(secondaryMsgs, cleanSecondary),
-          )
-        }
-
-        Object.assign(
-          fieldUpdates,
-          await buildMediaFields(primaryMsgs, first, last, mediaId, audioField, imageField),
+        const media = await buildMediaFields(
+          primaryMsgs,
+          first,
+          last,
+          mediaId,
+          audioField,
+          imageField,
         )
+        const label = picked ? picked.label : (targetCardPreview.value ?? '')
+
+        if (mode === 'append') {
+          Object.assign(
+            fieldUpdates,
+            buildAppendUpdates(
+              targetNote,
+              primaryMsgs.length > 0 ? joinCleaned(primaryMsgs, cleanSentence) : '',
+              secondaryMsgs.length > 0 ? joinCleaned(secondaryMsgs, cleanSecondary) : '',
+              audioField ? (media[audioField] ?? '') : '',
+              imageField ? (media[imageField] ?? '') : '',
+            ),
+          )
+          successMessage = `Added example #${exampleCount(targetNote) + 1}${label ? ` to “${label}”` : ''}`
+        } else {
+          if (sentenceField && primaryMsgs.length > 0) {
+            const existing = targetNote.fields[sentenceField]?.value ?? ''
+            fieldUpdates[sentenceField] = preserveHtmlTags(
+              existing,
+              joinCleaned(primaryMsgs, cleanSentence),
+            )
+          }
+
+          if (secondaryField && secondaryMsgs.length > 0) {
+            const existing = targetNote.fields[secondaryField]?.value ?? ''
+            fieldUpdates[secondaryField] = preserveHtmlTags(
+              existing,
+              joinCleaned(secondaryMsgs, cleanSecondary),
+            )
+          }
+
+          Object.assign(fieldUpdates, media)
+          successMessage = `Filled${label ? ` “${label}”` : ' the card'} with this sentence`
+        }
 
         if (Object.keys(fieldUpdates).length === 0) return null
 
         await anki.updateNoteFields(targetNote.noteId, fieldUpdates)
+        if (picked) pickedTarget.value = null
+        exampleModeOverride.value = null
+        void updateTargetCardPreview(true)
         const tags = settings.value.anki.word.tags
         if (tags.length > 0) {
           // The fields are already committed at this point, so a tagging
@@ -1945,7 +2373,11 @@
               :key="message.uid"
               class="tl-block secondary"
               :class="[
-                { sel: isSelectedSecondary(message.uid), cal: !!slotOf(message) },
+                {
+                  sel: isSelectedSecondary(message.uid),
+                  auto: isAutoSecondary(message.uid),
+                  cal: !!slotOf(message),
+                },
                 blockHoverClass(message),
               ]"
               :style="blockStyle(message)"
@@ -1975,24 +2407,75 @@
         <template v-if="selectedMessages.size > 0 || selectedSecondary.size > 0">
           <span class="selection-count">
             {{ selectedMessages.size }} primary
-            <span class="selection-sub">· {{ selectedSecondary.size }} secondary</span>
+            <span v-if="selectedSecondary.size > 0" class="selection-sub"
+              >· {{ selectedSecondary.size }} secondary</span
+            >
+            <span
+              v-else-if="autoSecondaryMatches.length > 0"
+              class="selection-sub"
+              title="Matching secondary lines are included automatically. Click a secondary line to choose them yourself."
+              >· {{ autoSecondaryMatches.length }} secondary (auto)</span
+            >
+            <span v-else class="selection-sub">· 0 secondary</span>
           </span>
-          <span v-if="loadingTargetCard" class="target-card loading">Loading card...</span>
-          <span v-else-if="ankiConfigured && !targetCardPreview" class="target-card error"
-            >No matching card found</span
+          <span v-if="!ankiConfigured" class="target-card error">
+            Word mining isn't set up on this page.
+            <a href="#" @click.prevent="showSettings = true">Open Settings</a>
+          </span>
+          <span v-else-if="targetCardError" class="target-card error" :title="targetCardError"
+            >Can't reach Anki: {{ targetCardError }}</span
           >
+          <TargetCardPicker
+            v-else
+            v-model="pickedTarget"
+            :note-type="settings.anki.word.noteType"
+            :deck="settings.anki.word.deck"
+            :front-field="settings.anki.word.frontField"
+            :sentence-field="settings.anki.word.sentenceField"
+            :auto-label="autoTargetLabel"
+            :auto-warning="autoTargetWarning"
+          />
+          <div
+            v-if="ankiConfigured && !targetCardError && effectiveTargetNote"
+            class="mode-toggle"
+            role="group"
+            aria-label="How to add to the card"
+          >
+            <button
+              type="button"
+              :class="{ active: exampleMode === 'fill' }"
+              title="Put this sentence in the card's main sentence, translation, audio and screenshot fields (replacing what's there)"
+              @click="exampleModeOverride = 'fill'"
+            >
+              Fill card
+            </button>
+            <button
+              type="button"
+              :class="{ active: exampleMode === 'append' }"
+              title="Keep the card's existing sentence(s) and add this one as another example"
+              @click="exampleModeOverride = 'append'"
+            >
+              Add example #{{ nextExampleNumber }}
+            </button>
+          </div>
         </template>
         <span v-else class="selection-hint">Click on subtitles to select them for Anki</span>
       </div>
       <div class="selection-right">
         <button
           class="selection-btn send-btn"
-          :disabled="
-            !targetCardPreview || (selectedMessages.size === 0 && selectedSecondary.size === 0)
+          :disabled="!ankiConfigured || !hasSelection"
+          :title="
+            !ankiConfigured
+              ? 'Set up Word mining in Settings first'
+              : pickedTarget
+                ? 'Adds to the card you picked'
+                : 'Adds to your newest card'
           "
           @click="sendSelectionToAnki"
         >
-          Add to word card<template v-if="targetCardPreview">: {{ targetCardPreview }}</template>
+          Add to word card<template v-if="pickedTarget">: {{ pickedTarget.label }}</template
+          ><template v-else-if="targetCardPreview">: {{ targetCardPreview }}</template>
         </button>
         <button
           v-if="sentenceConfigured"
@@ -2097,25 +2580,51 @@
               </div>
               <div v-else class="form-grid">
                 <p class="hint" style="grid-column: 1 / -1">
-                  Adds the selected subtitles to your most recently created Yomitan card.
+                  Adds the selected subtitles to your most recently created Yomitan card, or to any
+                  card you pick from the selection bar.
                 </p>
 
-                <label class="form-group">
-                  <span>Note type</span>
-                  <select
-                    :value="localSettings.word.noteType"
-                    @change="
-                      (e) => onCardModelChange('word', (e.target as HTMLSelectElement).value)
-                    "
-                  >
-                    <option value="">Select a note type…</option>
-                    <option v-for="model in modelNames" :key="model" :value="model">
-                      {{ model }}
-                    </option>
-                  </select>
-                </label>
+                <div class="form-row-2">
+                  <label class="form-group">
+                    <span>Note type</span>
+                    <select
+                      :value="localSettings.word.noteType"
+                      @change="
+                        (e) => onCardModelChange('word', (e.target as HTMLSelectElement).value)
+                      "
+                    >
+                      <option value="">Select a note type…</option>
+                      <option v-for="model in modelNames" :key="model" :value="model">
+                        {{ model }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <label class="form-group">
+                    <span>Deck</span>
+                    <select
+                      :value="localSettings.word.deck"
+                      @change="
+                        (e) => onCardChange('word', 'deck', (e.target as HTMLSelectElement).value)
+                      "
+                    >
+                      <option value="">Any deck</option>
+                      <option v-for="deck in deckNamesList" :key="deck" :value="deck">
+                        {{ deck }}
+                      </option>
+                    </select>
+                    <small class="field-hint"
+                      >The deck Yomitan adds cards to. Cards are picked from here.</small
+                    >
+                  </label>
+                </div>
 
                 <template v-if="localSettings.word.noteType">
+                  <div class="auto-map-row">
+                    <button class="btn ghost inline" type="button" @click="autoMapFields('word')">
+                      Auto-detect fields
+                    </button>
+                  </div>
                   <FieldSelect
                     v-for="row in wordFieldRows"
                     :key="row.key"
@@ -2160,6 +2669,45 @@
                       >Space-separated tags added to word cards (leave blank for none).</small
                     >
                   </label>
+
+                  <details open class="note-preview-wrap">
+                    <summary>Yomitan setup</summary>
+                    <YomitanFieldGuide
+                      :note-type="localSettings.word.noteType"
+                      :fields="fieldsFor(localSettings.word.noteType)"
+                      :app-fields="wordAppFields"
+                      :shared-field="localSettings.word.sentenceField"
+                    />
+                  </details>
+
+                  <details open class="note-preview-wrap">
+                    <summary>Card preview</summary>
+                    <div class="preview-source">
+                      <span v-if="wordPreviewBaseLoading">Looking for a card to preview…</span>
+                      <span v-else-if="wordPreviewBaseNote"
+                        >Showing your newest {{ localSettings.word.noteType }} card with example
+                        subtitle data in the mapped fields.</span
+                      >
+                      <span v-else
+                        >No {{ localSettings.word.noteType }} cards yet, so Yomitan's fields show
+                        sample data. Make a card with Yomitan, then refresh.</span
+                      >
+                      <button
+                        class="btn ghost inline"
+                        type="button"
+                        :disabled="wordPreviewBaseLoading"
+                        @click="loadWordPreviewBaseNote"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                    <NotePreview
+                      :note-type="localSettings.word.noteType"
+                      :fields="wordPreviewFields"
+                      :mapped-fields="wordPreviewMapped"
+                      :tags="wordPreviewBaseNote?.tags ?? localSettings.word.tags"
+                    />
+                  </details>
                 </template>
                 <div v-if="loadingModels" class="muted-box">Loading note types…</div>
                 <div v-else-if="modelsError" class="error-text">{{ modelsError }}</div>
@@ -2216,6 +2764,15 @@
                 </div>
 
                 <template v-if="localSettings.sentence.noteType">
+                  <div class="auto-map-row">
+                    <button
+                      class="btn ghost inline"
+                      type="button"
+                      @click="autoMapFields('sentence')"
+                    >
+                      Auto-detect fields
+                    </button>
+                  </div>
                   <FieldSelect
                     v-for="row in sentenceFieldRows"
                     :key="row.key"
@@ -3133,6 +3690,13 @@
     background: #3ddc97;
   }
 
+  /* Secondary lines auto-included with the primary selection: a lighter, dashed version
+     of the selected look, so they read as "will be used" without being clicked. */
+  .tl-block.secondary.auto {
+    border-style: dashed;
+    border-color: #3ddc97;
+  }
+
   /* Chip-hover preview: matching blocks light up, the rest of that track recedes. Placed
      after .sel so the highlight ring wins over the selection ring while previewing. */
   .tl-block.hl {
@@ -3317,13 +3881,40 @@
     white-space: nowrap;
   }
 
-  .target-card.loading {
-    color: #888;
-    font-style: italic;
-  }
-
   .target-card.error {
     color: #c9a054;
+    white-space: normal;
+  }
+
+  .target-card.error a {
+    color: #e9edf2;
+  }
+
+  .mode-toggle {
+    display: inline-flex;
+    flex: none;
+    border: 1px solid #2a303a;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .mode-toggle button {
+    background: #161b22;
+    color: #7e8898;
+    border: none;
+    padding: 5px 10px;
+    font-size: 0.85em;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .mode-toggle button + button {
+    border-left: 1px solid #2a303a;
+  }
+
+  .mode-toggle button.active {
+    background: #1f3835;
+    color: #3ddc97;
   }
 
   .selection-btn {
@@ -3514,6 +4105,35 @@
   .field-hint {
     color: #7e8898;
     font-size: 0.85em;
+  }
+
+  .note-preview-wrap {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .auto-map-row {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .preview-source {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    color: #7e8898;
+    font-size: 0.85em;
+    margin-bottom: 8px;
+  }
+
+  .note-preview-wrap > summary {
+    cursor: pointer;
+    color: #cfd7e3;
+    margin-bottom: 8px;
   }
 
   .label-with-toggle {

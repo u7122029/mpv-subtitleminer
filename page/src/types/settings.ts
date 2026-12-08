@@ -17,12 +17,20 @@ export interface MediaSettings {
 }
 
 export interface WordCardSettings {
+  /** Deck the target card is looked up in (incl. subdecks); empty = any deck. */
+  deck: string
   noteType: string
   frontField: string
   sentenceField: string
   secondaryField: string
   audioField: string
   imageField: string
+  /**
+   * Field that further examples are appended to (one block per example) when a card that
+   * already has one is mined again. Empty = append to the sentence/translation/media
+   * fields themselves.
+   */
+  extraExamplesField: string
   maxCardAgeMinutes: number
   tags: string[]
 }

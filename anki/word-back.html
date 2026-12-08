@@ -1,0 +1,26 @@
+<div class="wrap">
+  <div class="expression">{{Expression}}</div>
+  {{#Sentence}}<div class="sentence">{{Sentence}}</div>{{/Sentence}}
+
+  <hr id="answer" />
+
+  {{#Furigana}}<div class="reading">{{furigana:Furigana}}</div>{{/Furigana}}
+  {{^Furigana}}{{#Reading}}<div class="reading">{{Reading}}</div>{{/Reading}}{{/Furigana}}
+  {{#PitchAccent}}<div class="pitch">{{PitchAccent}}</div>{{/PitchAccent}}
+  {{#WordAudio}}<div class="audio">{{WordAudio}}</div>{{/WordAudio}}
+
+  {{#Glossary}}<div class="glossary">{{Glossary}}</div>{{/Glossary}}
+
+  {{#SentenceTranslation}}<div class="translation">{{SentenceTranslation}}</div>{{/SentenceTranslation}}
+  {{#SentenceAudio}}<div class="audio">{{SentenceAudio}}</div>{{/SentenceAudio}}
+  {{#Picture}}<div class="picture">{{Picture}}</div>{{/Picture}}
+
+  {{#MoreExamples}}
+  <div class="more-examples">
+    <div class="more-examples-title">More examples</div>
+    {{MoreExamples}}
+  </div>
+  {{/MoreExamples}}
+
+  {{#Notes}}<div class="notes">{{Notes}}</div>{{/Notes}}
+</div>
