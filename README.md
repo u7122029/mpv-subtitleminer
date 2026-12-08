@@ -36,6 +36,8 @@ The subtitles you select can be mined to Anki in two ways:
 | Adds the sentence, audio and screenshot to a card you just made, e.g. after a Yomitan lookup.                                                                                       | Creates a whole new card with the sentence, audio and screenshot, no existing card needed.                                                       |
 | 1. In Settings > Word mining, choose your note type and map its fields.<br>2. Look a word up in Yomitan to make the card.<br>3. Select subtitles.<br>4. Press **Add to word card**. | 1. In Settings > Sentence mining, choose a deck and note type, and map its fields.<br>2. Select subtitles.<br>3. Press **Create sentence card**. |
 
+Ready-made note types for both workflows (with the Yomitan and field settings to use) are in [`anki/`](anki/README.md).
+
 ## Downloads
 
 Grab the matching `.zip` from the GitHub Releases page:
@@ -77,6 +79,8 @@ Grab the matching `.zip` from the GitHub Releases page:
 - The server starts automatically with mpv, simply open a video with subtitles.
 - Open `index.html` in your browser. It should automatically connect to the running mpv instance.
 - Press `Ctrl+a` to toggle/restart the server.
+- If the video has both Japanese and English subtitles, the Japanese track is shown and the English one is loaded hidden as mpv's secondary subtitle, so both stream to the page. Press `Ctrl+e` to show/hide the English on screen. Languages are configurable in `script-opts/mpv-subtitleminer.conf`.
+- Selecting primary lines automatically includes the secondary lines that line up with them (dashed outline); click secondary lines to pick them yourself instead.
 
 ## Troubleshooting
 
