@@ -4,6 +4,7 @@
   import NotePreview from './components/NotePreview.vue'
   import YomitanFieldGuide from './components/YomitanFieldGuide.vue'
   import TargetCardPicker from './components/TargetCardPicker.vue'
+  import TimelinePlayhead from './components/TimelinePlayhead.vue'
   import type { PickedCard } from './types/anki'
   import {
     computed,
@@ -29,7 +30,7 @@
   } from './types/settings'
   import { preserveHtmlTags } from './utils/htmlUtils'
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
-  import { formatAge } from './utils/time'
+  import { formatAge, formatTimestamp } from './utils/time'
 
   const DEFAULT_PORTS = [61777, 61778, 61779, 61780, 61781]
 
@@ -812,6 +813,34 @@
     return out
   })
 
+  // Unlabelled ruler marks between the labelled ticks.
+  const MINOR_TICK_STEP: Record<number, number> = {
+    1: 0.25,
+    2: 0.5,
+    5: 1,
+    10: 2,
+    15: 5,
+    20: 5,
+    30: 10,
+    60: 15,
+    120: 30,
+    300: 60,
+  }
+  const minorTicks = computed(() => {
+    const { start, end } = timelineBounds.value
+    const step = tickStep.value
+    const minor = MINOR_TICK_STEP[step] ?? step / 5
+    const out: number[] = []
+    for (let k = Math.ceil(start / minor); k * minor <= end; k++) {
+      const t = k * minor
+      const ratio = t / step
+      if (Math.abs(ratio - Math.round(ratio)) < 1e-6) continue // a labelled tick
+      if (segmentAt(t)?.capped) continue
+      out.push(yFor(t))
+    }
+    return out
+  })
+
   // Collapsed gaps get a labelled marker spanning their (clamped) height.
   const gapMarkers = computed(() =>
     timeline.value.segs
@@ -836,7 +865,6 @@
     }
     return style
   }
-  const fmtTime = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`
 
   // Drag-to-resize the split between the primary and secondary lanes. The boundary is stored as
   // `primaryColumnFraction` (primary's share of the width after the fixed 56px time gutter) and
@@ -1084,6 +1112,22 @@
     return title ? `source:${title}` : ''
   }
 
+  // ── Playback position (for the timeline's playhead) ────────────────────────────────────
+  // Kept in plain variables, not refs: TimelinePlayhead polls playheadTime() every frame,
+  // and a reactive value here would re-render the whole timeline 10 times a second.
+  // When several mpv instances are connected, the latest report wins.
+  let lastPlayback: { time: number; paused: boolean; speed: number; at: number } | null = null
+  // Don't run the line on for long if reports stop (e.g. mpv froze or the socket stalled).
+  const MAX_EXTRAPOLATION_SEC = 1
+
+  function playheadTime(): number | null {
+    const p = lastPlayback
+    if (!p) return null
+    if (p.paused) return p.time
+    const elapsed = Math.min((performance.now() - p.at) / 1000, MAX_EXTRAPOLATION_SEC)
+    return p.time + elapsed * p.speed
+  }
+
   const ws = useWebSocket({
     host,
     ports,
@@ -1105,6 +1149,20 @@
           clearMessages()
         }
         document.title = path ? titleFromMediaPath(path) : 'Subtitle Tool Page'
+        return
+      }
+
+      if (type === 'playback') {
+        const time = asNumber(d.time)
+        lastPlayback =
+          time === null
+            ? null
+            : {
+                time,
+                paused: d.paused === true,
+                speed: asNumber(d.speed) ?? 1,
+                at: performance.now(),
+              }
         return
       }
 
@@ -1152,6 +1210,7 @@
       } else if (status === 'connecting') {
         toast.info(message)
       }
+      if (status !== 'connected') lastPlayback = null
     },
   })
 
@@ -2286,14 +2345,28 @@
         <div ref="tlBodyRef" class="tl-body" :style="{ height: `${timelineHeight}px` }">
           <div class="tl-gutter">
             <div
+              v-for="y in minorTicks"
+              :key="`minor-${y}`"
+              class="tl-tick minor"
+              :style="{ top: `${y}px` }"
+            ></div>
+            <div
               v-for="tick in ticks"
               :key="tick.t"
               class="tl-tick"
               :style="{ top: `${tick.y}px` }"
             >
-              <span class="tl-tick-label">{{ fmtTime(tick.t) }}</span>
+              <span class="tl-tick-label">{{ formatTimestamp(tick.t) }}</span>
             </div>
           </div>
+
+          <!-- Faint lines across both columns at each labelled tick, behind the subtitles. -->
+          <div
+            v-for="tick in ticks"
+            :key="`grid-${tick.t}`"
+            class="tl-gridline"
+            :style="{ top: `${tick.y}px` }"
+          ></div>
 
           <div
             v-for="(gap, i) in gapMarkers"
@@ -2424,6 +2497,14 @@
               >
             </div>
           </div>
+
+          <TimelinePlayhead
+            v-if="timelineHeight > 0"
+            :time-now="playheadTime"
+            :y-for="yFor"
+            :start="timelineBounds.start"
+            :end="timelineBounds.end"
+          />
         </div>
       </div>
     </main>
@@ -3574,31 +3655,47 @@
     position: relative;
   }
 
+  /* Time ruler: labelled major ticks and short minor marks along the gutter's right edge. */
   .tl-gutter {
     position: absolute;
     top: 0;
     bottom: 0;
     left: 0;
     width: 56px;
-    border-right: 1px solid #202630;
+    background: #0f1216;
+    border-right: 1px solid #4a5466;
   }
 
   .tl-tick {
     position: absolute;
-    left: 0;
     right: 0;
-    border-top: 1px solid #1c222b;
+    width: 12px;
+    border-top: 1px solid #8a95a8;
+  }
+
+  .tl-tick.minor {
+    width: 5px;
+    border-top-color: #4f596b;
   }
 
   .tl-tick-label {
     position: absolute;
-    top: -0.62em;
-    left: 8px;
-    padding-right: 4px;
-    background: #14171c;
-    color: #6c7687;
+    right: 15px;
+    top: 0;
+    transform: translateY(-50%);
+    color: #c3ccd9;
     font-size: 0.72em;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* Across both columns at each labelled tick, behind the (opaque) subtitle blocks. */
+  .tl-gridline {
+    position: absolute;
+    left: 56px;
+    right: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    pointer-events: none;
   }
 
   /* collapsed-gap marker (a deliberate break in the time axis), centered within the
@@ -3611,7 +3708,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #5b6472;
+    color: #8590a1;
     font-size: 0.72em;
     letter-spacing: 0.05em;
   }
@@ -3620,7 +3717,7 @@
   .tl-gap::after {
     content: '';
     flex: 1;
-    border-top: 1px dashed #2a313c;
+    border-top: 1px dashed #465061;
     margin: 0 12px;
   }
 
@@ -3639,7 +3736,7 @@
   .tl-lane.primary {
     left: 56px;
     width: calc((100% - 56px) * var(--primary-frac, 0.5));
-    border-right: 1px solid #202630;
+    border-right: 1px solid #3a4352;
   }
 
   .tl-lane.secondary {
@@ -3714,9 +3811,9 @@
     align-items: flex-start;
     gap: 6px;
     padding: 7px 9px;
-    border: 1px solid #232a33;
+    border: 1px solid #3a4352;
     border-radius: 8px;
-    background: #1b1f26;
+    background: #1f242d;
     cursor: pointer;
     overflow: hidden;
     transition:
@@ -3737,7 +3834,7 @@
   }
 
   .tl-block.sel {
-    /* opaque equivalent of rgba(90,154,202,0.15) over the #1b1f26 base; a translucent fill
+    /* opaque equivalent of rgba(90,154,202,0.15) over the #1f242d base; a translucent fill
        lets overlapping (absolutely-positioned) blocks show through and looks transparent */
     background: #24313f;
     border-color: #5a9aca;
@@ -3754,7 +3851,7 @@
   }
 
   .tl-block.secondary.sel {
-    /* opaque equivalent of rgba(61,220,151,0.13) over the #1b1f26 base */
+    /* opaque equivalent of rgba(61,220,151,0.13) over the #1f242d base */
     background: #1f3835;
     border-color: #3ddc97;
   }
@@ -3791,7 +3888,7 @@
     min-height: var(--tl-h);
     overflow: visible;
     z-index: 5;
-    background: #20262f;
+    background: #262d38;
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   }
 
@@ -3813,7 +3910,7 @@
   }
 
   .tl-block.secondary .tl-text {
-    color: #c5cedd;
+    color: #d3dbe7;
   }
 
   .tl-actions {
