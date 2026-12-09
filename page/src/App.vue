@@ -4011,7 +4011,10 @@
     background: rgba(16, 20, 26, 0.96);
     border-top: 1px solid #273041;
     backdrop-filter: blur(8px);
-    z-index: 3;
+    /* Above everything in the timeline (hovered blocks grow over their neighbours at 5-6,
+       the playhead is at 8), so nothing spills over the bar; below the settings page (30),
+       screenshot preview (40) and toasts (60). */
+    z-index: 20;
   }
 
   .selection-bar.inactive {
