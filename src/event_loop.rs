@@ -4,8 +4,8 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, RwLock, broadcast};
-use tokio::time::{Duration, timeout};
+use tokio::sync::{Mutex, RwLock, broadcast, watch};
+use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use crate::media::FfmpegRequest;
@@ -120,6 +120,35 @@ pub struct Subtitle {
     pub style: String,
     /// ASS Name/Actor field; empty when unset or for non-ASS tracks.
     pub name: String,
+}
+
+/// mpv's playback position, kept separate from `SubtitleEvent`: it changes every
+/// frame, so it goes through a `watch` channel (latest value only) and is sent to
+/// clients at most every `PLAYBACK_SEND_INTERVAL`, letting the page interpolate.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Playback {
+    /// `time-pos` in seconds; `None` when nothing is playing.
+    pub time: Option<f64>,
+    pub paused: bool,
+    pub speed: f64,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self { time: None, paused: true, speed: 1.0 }
+    }
+}
+
+const PLAYBACK_SEND_INTERVAL: Duration = Duration::from_millis(100);
+
+fn playback_message(p: &Playback) -> String {
+    serde_json::json!({
+        "type": "playback",
+        "time": p.time,
+        "paused": p.paused,
+        "speed": p.speed,
+    })
+    .to_string()
 }
 
 #[derive(Clone)]
@@ -300,11 +329,13 @@ pub async fn run_server(
 
     let state = SharedState::new();
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
+    let (playback_tx, _) = watch::channel(Playback::default());
 
     let mpv_state = state.clone();
     let mpv_tx = subtitle_tx.clone();
+    let mpv_playback_tx = playback_tx.clone();
     tokio::spawn(async move {
-        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx).await {
+        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx).await {
             error!("MPV handler error: {}", e);
         }
         info!("MPV connection closed, shutting down.");
@@ -319,10 +350,13 @@ pub async fn run_server(
 
         let client_state = state.clone();
         let client_rx = subtitle_tx.subscribe();
+        let client_playback_rx = playback_tx.subscribe();
 
         tokio::spawn(async move {
             info!("[client:{}] Connected from {}", id, addr);
-            if let Err(e) = handle_client(stream, id, client_state, client_rx).await {
+            if let Err(e) =
+                handle_client(stream, id, client_state, client_rx, client_playback_rx).await
+            {
                 debug!("[client:{}] Disconnected: {}", id, e);
             } else {
                 debug!("[client:{}] Disconnected", id);
@@ -335,6 +369,7 @@ async fn handle_mpv(
     mut mpv: MpvStream,
     state: Arc<SharedState>,
     tx: broadcast::Sender<SubtitleEvent>,
+    playback_tx: watch::Sender<Playback>,
 ) -> std::io::Result<()> {
     mpv.write_all(
         b"{\"command\":[\"observe_property\",1,\"sub-text/ass-full\"]}\n\
@@ -342,7 +377,10 @@ async fn handle_mpv(
           {\"command\":[\"observe_property\",3,\"path\"]}\n\
           {\"command\":[\"observe_property\",4,\"aid\"]}\n\
           {\"command\":[\"observe_property\",5,\"sub-delay\"]}\n\
-          {\"command\":[\"observe_property\",6,\"secondary-sub-delay\"]}\n",
+          {\"command\":[\"observe_property\",6,\"secondary-sub-delay\"]}\n\
+          {\"command\":[\"observe_property\",7,\"time-pos\"]}\n\
+          {\"command\":[\"observe_property\",8,\"pause\"]}\n\
+          {\"command\":[\"observe_property\",9,\"speed\"]}\n",
     )
     .await?;
     info!("Connected to mpv, observing subtitle changes");
@@ -374,6 +412,22 @@ async fn handle_mpv(
         }
 
         let observer_id = json.get("id").and_then(|v| v.as_u64());
+
+        // Playback position (7), pause state (8) and speed (9) for the page's playhead.
+        if matches!(observer_id, Some(7..=9)) {
+            let data = json.get("data");
+            playback_tx.send_if_modified(|p| {
+                let before = *p;
+                match observer_id {
+                    // null when no file is loaded
+                    Some(7) => p.time = data.and_then(|d| d.as_f64()),
+                    Some(8) => p.paused = data.and_then(|d| d.as_bool()).unwrap_or(true),
+                    _ => p.speed = data.and_then(|d| d.as_f64()).unwrap_or(1.0),
+                }
+                *p != before
+            });
+            continue;
+        }
 
         // Media file path changed (observer id 3)
         if observer_id == Some(3) {
@@ -475,6 +529,7 @@ async fn handle_client(
     id: u64,
     state: Arc<SharedState>,
     mut subtitle_rx: broadcast::Receiver<SubtitleEvent>,
+    mut playback_rx: watch::Receiver<Playback>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ws = accept_async(stream).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -484,8 +539,20 @@ async fn handle_client(
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
 
+    let initial_playback = *playback_rx.borrow_and_update();
+    ws_tx.send(Message::Text(playback_message(&initial_playback).into())).await?;
+    let mut playback_tick = interval(PLAYBACK_SEND_INTERVAL);
+    playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
     loop {
         tokio::select! {
+            _ = playback_tick.tick() => {
+                if playback_rx.has_changed().unwrap_or(false) {
+                    let playback = *playback_rx.borrow_and_update();
+                    ws_tx.send(Message::Text(playback_message(&playback).into())).await?;
+                }
+            }
+
             Ok(event) = subtitle_rx.recv() => {
                 let msg = match event {
                     SubtitleEvent::New(sub) => serde_json::json!({
