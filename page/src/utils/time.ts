@@ -5,3 +5,8 @@ export function formatAge(minutes: number): string {
   if (minutes < 60 * 24) return `${Math.floor(minutes / 60)} h ago`
   return `${Math.floor(minutes / (60 * 24))} d ago`
 }
+
+/** Playback position as "m:ss.s", e.g. 83.25 → "1:23.3". */
+export function formatTimestamp(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, '0')}`
+}
