@@ -926,7 +926,12 @@
   const scrollToSubtitle = (msg: SubtitleMessage) => {
     const el = mainRef.value
     if (!el) return
-    el.scrollTop = Math.max(0, yFor(msg.sub_start) - 16)
+    // Glide rather than jump, unless the OS asks for reduced motion.
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el.scrollTo({
+      top: Math.max(0, yFor(msg.sub_start) - 16),
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    })
   }
 
   // Wipes the displayed subtitles and the current selection. Does NOT touch the page title -
