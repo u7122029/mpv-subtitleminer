@@ -794,6 +794,22 @@
     return lastSeg.y1
   }
 
+  // Inverse of yFor, for scrubbing on the ruler. Clamped to the timeline's range.
+  const timeFor = (y: number) => {
+    const { segs } = timeline.value
+    const first = segs[0]
+    const lastSeg = segs[segs.length - 1]
+    if (!first || !lastSeg) return 0
+    if (y <= first.y0) return first.t0
+    for (const s of segs) {
+      if (y <= s.y1) {
+        const f = s.y1 === s.y0 ? 0 : (y - s.y0) / (s.y1 - s.y0)
+        return s.t0 + f * (s.t1 - s.t0)
+      }
+    }
+    return lastSeg.t1
+  }
+
   const segmentAt = (t: number) => timeline.value.segs.find((s) => t >= s.t0 && t <= s.t1)
 
   const tickStep = computed(() => {
@@ -910,7 +926,12 @@
   const scrollToSubtitle = (msg: SubtitleMessage) => {
     const el = mainRef.value
     if (!el) return
-    el.scrollTop = Math.max(0, yFor(msg.sub_start) - 16)
+    // Glide rather than jump, unless the OS asks for reduced motion.
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el.scrollTo({
+      top: Math.max(0, yFor(msg.sub_start) - 16),
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    })
   }
 
   // Wipes the displayed subtitles and the current selection. Does NOT touch the page title -
@@ -1120,7 +1141,20 @@
   // Don't run the line on for long if reports stop (e.g. mpv froze or the socket stalled).
   const MAX_EXTRAPOLATION_SEC = 1
 
+  // mpv instance the playback reports come from; seeks go back to it.
+  let lastPlaybackPort: number | undefined
+  // Reactive copy of the pause state for the play/pause button (changes rarely, unlike the
+  // position). null when no mpv is reporting playback.
+  const playbackPaused = ref<boolean | null>(null)
+  // While the ruler is being dragged, the playhead follows the pointer instead of mpv.
+  let scrubTime: number | null = null
+  // After a scrub, reports from before the seek landed are ignored so the line doesn't
+  // flick back: until one arrives near the drop point, or SEEK_SETTLE_MS have passed.
+  let seekPending: { time: number; until: number } | null = null
+  const SEEK_SETTLE_MS = 1500
+
   function playheadTime(): number | null {
+    if (scrubTime !== null) return scrubTime
     const p = lastPlayback
     if (!p) return null
     if (p.paused) return p.time
@@ -1154,6 +1188,14 @@
 
       if (type === 'playback') {
         const time = asNumber(d.time)
+        const paused = time === null ? null : d.paused === true
+        if (paused !== playbackPaused.value) playbackPaused.value = paused
+        if (seekPending) {
+          const settled = time !== null && Math.abs(time - seekPending.time) < 1
+          if (!settled && performance.now() < seekPending.until) return
+          seekPending = null
+        }
+        lastPlaybackPort = port
         lastPlayback =
           time === null
             ? null
@@ -1172,8 +1214,9 @@
         messages.value.push(msg)
         if (messages.value.length > 200) messages.value.shift()
         // Follow the newest subtitle (works whether playback advanced or seeked), rather than
-        // always jumping to the bottom of the time axis.
-        void nextTick(() => scrollToSubtitle(msg))
+        // always jumping to the bottom of the time axis. Not while scrubbing on the ruler: the
+        // seeks stream in subtitles, and scrolling would move the ruler under the pointer.
+        if (scrubTime === null) void nextTick(() => scrollToSubtitle(msg))
         return
       }
 
@@ -1210,9 +1253,84 @@
       } else if (status === 'connecting') {
         toast.info(message)
       }
-      if (status !== 'connected') lastPlayback = null
+      if (status !== 'connected') {
+        lastPlayback = null
+        playbackPaused.value = null
+      }
     },
   })
+
+  // ── Play/pause: the topbar button and the space bar toggle mpv's pause ─────────────────
+  function togglePause() {
+    if (playbackPaused.value === null) return
+    sendToPort({ request: 'toggle_pause' }, lastPlaybackPort)
+  }
+
+  // Space toggles play/pause, except while typing or with the settings page open.
+  // preventDefault also stops the page scrolling and a focused button being "clicked".
+  function onPlayPauseKeydown(e: KeyboardEvent) {
+    if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+    if (showSettings.value || playbackPaused.value === null) return
+    const el = e.target as HTMLElement | null
+    if (el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))
+      return
+    e.preventDefault()
+    togglePause()
+  }
+  onMounted(() => window.addEventListener('keydown', onPlayPauseKeydown))
+  onBeforeUnmount(() => window.removeEventListener('keydown', onPlayPauseKeydown))
+
+  // ── Scrubbing: drag on the ruler (or the playhead's time label) to seek mpv ─────────────
+  // Seeks while dragging are keyframe seeks, sent at most every SCRUB_SEND_MS so mpv can
+  // keep up; letting go sends one exact seek to where the pointer ended.
+  const SCRUB_SEND_MS = 80
+  let scrubLastSent = 0
+
+  function scrubTimeAt(e: PointerEvent): number | null {
+    const body = tlBodyRef.value
+    if (!body) return null
+    return timeFor(e.clientY - body.getBoundingClientRect().top)
+  }
+
+  function sendSeek(time: number, exact: boolean) {
+    sendToPort({ request: 'seek', time, exact }, lastPlaybackPort)
+  }
+
+  function onScrubStart(e: PointerEvent) {
+    if (e.button !== 0 || !lastPlayback || timelineHeight.value <= 0) return
+    const target = e.target as Element | null
+    if (!target?.closest('.tl-gutter, .playhead-label')) return
+    const t = scrubTimeAt(e)
+    if (t === null) return
+    e.preventDefault()
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    scrubTime = t
+    scrubLastSent = performance.now()
+    sendSeek(t, false)
+  }
+
+  function onScrubMove(e: PointerEvent) {
+    if (scrubTime === null) return
+    const t = scrubTimeAt(e)
+    if (t === null) return
+    scrubTime = t
+    const now = performance.now()
+    if (now - scrubLastSent >= SCRUB_SEND_MS) {
+      scrubLastSent = now
+      sendSeek(t, false)
+    }
+  }
+
+  function onScrubEnd() {
+    const t = scrubTime
+    if (t === null) return
+    scrubTime = null
+    sendSeek(t, true)
+    // Hold the line where it was dropped until mpv reports the new position.
+    const now = performance.now()
+    seekPending = { time: t, until: now + SEEK_SETTLE_MS }
+    if (lastPlayback) lastPlayback = { ...lastPlayback, time: t, at: now }
+  }
 
   const updateSelectionBarHeight = () => {
     selectionBarHeight.value = selectionBarRef.value?.offsetHeight ?? 0
@@ -2203,6 +2321,16 @@
         </span>
       </div>
       <div class="controls">
+        <button
+          class="btn play-pause"
+          type="button"
+          :disabled="playbackPaused === null"
+          :title="playbackPaused ? 'Play (Space)' : 'Pause (Space)'"
+          :aria-label="playbackPaused ? 'Play' : 'Pause'"
+          @click="togglePause"
+        >
+          {{ playbackPaused === false ? '❚❚ Pause' : '▶ Play' }}
+        </button>
         <button class="btn" type="button" @click="ws.connect">Connect</button>
         <button class="btn ghost" type="button" @click="ws.disconnect">Disconnect</button>
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
@@ -2342,8 +2470,20 @@
           </div>
         </div>
 
-        <div ref="tlBodyRef" class="tl-body" :style="{ height: `${timelineHeight}px` }">
-          <div class="tl-gutter">
+        <div
+          ref="tlBodyRef"
+          class="tl-body"
+          :style="{ height: `${timelineHeight}px` }"
+          @pointerdown="onScrubStart"
+          @pointermove="onScrubMove"
+          @pointerup="onScrubEnd"
+          @pointercancel="onScrubEnd"
+        >
+          <div
+            class="tl-gutter"
+            :class="{ scrubbable: ws.status.value === 'connected' }"
+            :title="ws.status.value === 'connected' ? 'Drag to scrub through the video' : undefined"
+          >
             <div
               v-for="y in minorTicks"
               :key="`minor-${y}`"
@@ -3343,6 +3483,11 @@
       color 0.15s ease;
   }
 
+  .btn.play-pause {
+    min-width: 6.5em;
+    font-variant-numeric: tabular-nums;
+  }
+
   .btn:hover {
     background: #2e3643;
   }
@@ -3664,6 +3809,12 @@
     width: 56px;
     background: #0f1216;
     border-right: 1px solid #4a5466;
+  }
+
+  .tl-gutter.scrubbable {
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
   }
 
   .tl-tick {
