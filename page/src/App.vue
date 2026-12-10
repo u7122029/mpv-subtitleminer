@@ -1138,6 +1138,9 @@
 
   // mpv instance the playback reports come from; seeks go back to it.
   let lastPlaybackPort: number | undefined
+  // Reactive copy of the pause state for the play/pause button (changes rarely, unlike the
+  // position). null when no mpv is reporting playback.
+  const playbackPaused = ref<boolean | null>(null)
   // While the ruler is being dragged, the playhead follows the pointer instead of mpv.
   let scrubTime: number | null = null
   // After a scrub, reports from before the seek landed are ignored so the line doesn't
@@ -1180,6 +1183,8 @@
 
       if (type === 'playback') {
         const time = asNumber(d.time)
+        const paused = time === null ? null : d.paused === true
+        if (paused !== playbackPaused.value) playbackPaused.value = paused
         if (seekPending) {
           const settled = time !== null && Math.abs(time - seekPending.time) < 1
           if (!settled && performance.now() < seekPending.until) return
@@ -1243,9 +1248,32 @@
       } else if (status === 'connecting') {
         toast.info(message)
       }
-      if (status !== 'connected') lastPlayback = null
+      if (status !== 'connected') {
+        lastPlayback = null
+        playbackPaused.value = null
+      }
     },
   })
+
+  // ── Play/pause: the topbar button and the space bar toggle mpv's pause ─────────────────
+  function togglePause() {
+    if (playbackPaused.value === null) return
+    sendToPort({ request: 'toggle_pause' }, lastPlaybackPort)
+  }
+
+  // Space toggles play/pause, except while typing or with the settings page open.
+  // preventDefault also stops the page scrolling and a focused button being "clicked".
+  function onPlayPauseKeydown(e: KeyboardEvent) {
+    if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+    if (showSettings.value || playbackPaused.value === null) return
+    const el = e.target as HTMLElement | null
+    if (el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))
+      return
+    e.preventDefault()
+    togglePause()
+  }
+  onMounted(() => window.addEventListener('keydown', onPlayPauseKeydown))
+  onBeforeUnmount(() => window.removeEventListener('keydown', onPlayPauseKeydown))
 
   // ── Scrubbing: drag on the ruler (or the playhead's time label) to seek mpv ─────────────
   // Seeks while dragging are keyframe seeks, sent at most every SCRUB_SEND_MS so mpv can
@@ -2288,6 +2316,16 @@
         </span>
       </div>
       <div class="controls">
+        <button
+          class="btn play-pause"
+          type="button"
+          :disabled="playbackPaused === null"
+          :title="playbackPaused ? 'Play (Space)' : 'Pause (Space)'"
+          :aria-label="playbackPaused ? 'Play' : 'Pause'"
+          @click="togglePause"
+        >
+          {{ playbackPaused === false ? '❚❚ Pause' : '▶ Play' }}
+        </button>
         <button class="btn" type="button" @click="ws.connect">Connect</button>
         <button class="btn ghost" type="button" @click="ws.disconnect">Disconnect</button>
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
@@ -3438,6 +3476,11 @@
       background 0.15s ease,
       border-color 0.15s ease,
       color 0.15s ease;
+  }
+
+  .btn.play-pause {
+    min-width: 6.5em;
+    font-variant-numeric: tabular-nums;
   }
 
   .btn:hover {

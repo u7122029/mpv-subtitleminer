@@ -634,6 +634,8 @@ enum ProtocolRequest {
     /// Scrubbing the playhead on the timeline's ruler. `exact` is false while dragging
     /// (keyframe seeks keep up with the pointer) and true on release.
     Seek { time: f64, exact: Option<bool> },
+    /// The page's play/pause button and space-bar hotkey.
+    TogglePause,
 }
 
 async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) -> Option<String> {
@@ -643,6 +645,12 @@ async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) ->
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
             info!("[client:{}] Cleared subtitle dedup set", client_id);
+            None
+        }
+        ProtocolRequest::TogglePause => {
+            let cmd = serde_json::json!({ "command": ["cycle", "pause"] });
+            debug!("[client:{}] Toggle pause", client_id);
+            let _ = state.mpv_commands.try_send(format!("{}\n", cmd));
             None
         }
         ProtocolRequest::Seek { time, exact } => {
