@@ -7,9 +7,12 @@ type Inner = tokio::net::UnixStream;
 #[cfg(windows)]
 type Inner = tokio::net::windows::named_pipe::NamedPipeClient;
 
+pub type MpvReader = BufReader<tokio::io::ReadHalf<Inner>>;
+pub type MpvWriter = tokio::io::WriteHalf<Inner>;
+
 pub struct MpvStream {
-    reader: BufReader<tokio::io::ReadHalf<Inner>>,
-    writer: tokio::io::WriteHalf<Inner>,
+    reader: MpvReader,
+    writer: MpvWriter,
 }
 
 impl MpvStream {
@@ -28,6 +31,12 @@ impl MpvStream {
 
     pub async fn write_all(&mut self, buf: &[u8]) -> Result<()> {
         self.writer.write_all(buf).await
+    }
+
+    /// Splits into the read and write halves, so commands can be written to mpv while
+    /// another task is blocked reading its events.
+    pub fn into_split(self) -> (MpvReader, MpvWriter) {
+        (self.reader, self.writer)
     }
 
     #[cfg(unix)]

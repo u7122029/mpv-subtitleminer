@@ -4,7 +4,8 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, RwLock, broadcast, watch};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -214,14 +215,17 @@ struct SharedState {
     /// Held here (not just in `handle_mpv`) so a client `clear` request can reset
     /// it; reset on media change.
     recent: Mutex<RecentSubtitles>,
+    /// Raw IPC command lines for mpv (e.g. seeks from the page), written by `handle_mpv`.
+    mpv_commands: mpsc::Sender<String>,
 }
 
 impl SharedState {
-    fn new() -> Arc<Self> {
+    fn new(mpv_commands: mpsc::Sender<String>) -> Arc<Self> {
         Arc::new(Self {
             subtitles: RwLock::new(HashMap::new()),
             current_media_path: RwLock::new(None),
             recent: Mutex::new(RecentSubtitles::new(512)),
+            mpv_commands,
         })
     }
 }
@@ -327,7 +331,8 @@ pub async fn run_server(
             .map_or_else(|_| format!("port {}", port), |a| a.to_string())
     );
 
-    let state = SharedState::new();
+    let (mpv_cmd_tx, mpv_cmd_rx) = mpsc::channel::<String>(16);
+    let state = SharedState::new(mpv_cmd_tx);
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
     let (playback_tx, _) = watch::channel(Playback::default());
 
@@ -335,7 +340,7 @@ pub async fn run_server(
     let mpv_tx = subtitle_tx.clone();
     let mpv_playback_tx = playback_tx.clone();
     tokio::spawn(async move {
-        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx).await {
+        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx, mpv_cmd_rx).await {
             error!("MPV handler error: {}", e);
         }
         info!("MPV connection closed, shutting down.");
@@ -370,6 +375,7 @@ async fn handle_mpv(
     state: Arc<SharedState>,
     tx: broadcast::Sender<SubtitleEvent>,
     playback_tx: watch::Sender<Playback>,
+    mut commands: mpsc::Receiver<String>,
 ) -> std::io::Result<()> {
     mpv.write_all(
         b"{\"command\":[\"observe_property\",1,\"sub-text/ass-full\"]}\n\
@@ -385,6 +391,18 @@ async fn handle_mpv(
     .await?;
     info!("Connected to mpv, observing subtitle changes");
 
+    // Forward client commands (seeks) to mpv. Replies come back on the read half below
+    // and are ignored there, since they aren't property-change events.
+    let (mut reader, mut writer) = mpv.into_split();
+    tokio::spawn(async move {
+        while let Some(cmd) = commands.recv().await {
+            if let Err(e) = writer.write_all(cmd.as_bytes()).await {
+                warn!("Failed to send command to mpv: {}", e);
+                break;
+            }
+        }
+    });
+
     let mut current_path: Option<String> = None;
     // Latest selected audio track id, kept current via the `aid` observe (id 4)
     // instead of being queried per subtitle. Defaults to track 1 until mpv sends
@@ -399,7 +417,7 @@ async fn handle_mpv(
 
     loop {
         line.clear();
-        if mpv.read_line(&mut line).await? == 0 {
+        if reader.read_line(&mut line).await? == 0 {
             return Ok(()); // EOF
         }
 
@@ -613,6 +631,9 @@ enum ProtocolRequest {
     /// The UI "clear" button: reset the dedup set so already-seen subtitles can
     /// stream in again (e.g. after clearing the screen and seeking back).
     Clear,
+    /// Scrubbing the playhead on the timeline's ruler. `exact` is false while dragging
+    /// (keyframe seeks keep up with the pointer) and true on release.
+    Seek { time: f64, exact: Option<bool> },
 }
 
 async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) -> Option<String> {
@@ -622,6 +643,21 @@ async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) ->
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
             info!("[client:{}] Cleared subtitle dedup set", client_id);
+            None
+        }
+        ProtocolRequest::Seek { time, exact } => {
+            if !time.is_finite() {
+                return None;
+            }
+            let mode = if exact.unwrap_or(true) {
+                "absolute+exact"
+            } else {
+                "absolute+keyframes"
+            };
+            let cmd = serde_json::json!({ "command": ["seek", time.max(0.0), mode] });
+            debug!("[client:{}] Seek to {:.2}s ({})", client_id, time, mode);
+            // Drop the seek rather than queue it if mpv is behind; a newer one will follow.
+            let _ = state.mpv_commands.try_send(format!("{}\n", cmd));
             None
         }
         ProtocolRequest::AudioRange {

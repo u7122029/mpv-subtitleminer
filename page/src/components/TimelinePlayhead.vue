@@ -100,7 +100,11 @@
     font-variant-numeric: tabular-nums;
     line-height: 1.4;
     white-space: nowrap;
-    /* The label itself shows the title tooltip. */
+    /* The label shows the title tooltip and can be grabbed to scrub (handled by the
+       timeline, which listens for pointerdown on it). */
     pointer-events: auto;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
   }
 </style>
