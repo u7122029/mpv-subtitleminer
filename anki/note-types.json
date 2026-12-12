@@ -1,0 +1,32 @@
+{
+  "css": "style.css",
+  "noteTypes": [
+    {
+      "name": "Subminer Word",
+      "fields": [
+        "Expression",
+        "Reading",
+        "Furigana",
+        "PitchAccent",
+        "WordAudio",
+        "Glossary",
+        "Sentence",
+        "SentenceTranslation",
+        "SentenceAudio",
+        "Picture",
+        "MoreExamples",
+        "Notes"
+      ],
+      "cardName": "Recognition",
+      "front": "word-front.html",
+      "back": "word-back.html"
+    },
+    {
+      "name": "Subminer Sentence",
+      "fields": ["Sentence", "Translation", "Audio", "Picture", "Source", "Notes"],
+      "cardName": "Sentence",
+      "front": "sentence-front.html",
+      "back": "sentence-back.html"
+    }
+  ]
+}
