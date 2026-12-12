@@ -2,6 +2,7 @@ use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -217,15 +218,27 @@ struct SharedState {
     recent: Mutex<RecentSubtitles>,
     /// Raw IPC command lines for mpv (e.g. seeks from the page), written by `handle_mpv`.
     mpv_commands: mpsc::Sender<String>,
+    /// Sent to each client on connect (`server_info`), for the page's setup checklist and
+    /// update notice.
+    info: ServerInfo,
+}
+
+#[derive(Clone)]
+pub struct ServerInfo {
+    /// The page served over HTTP on the WebSocket port (see `http_page`).
+    pub page_path: PathBuf,
+    /// `ffmpeg -version`'s version string, or None if ffmpeg couldn't be run.
+    pub ffmpeg_version: Option<String>,
 }
 
 impl SharedState {
-    fn new(mpv_commands: mpsc::Sender<String>) -> Arc<Self> {
+    fn new(mpv_commands: mpsc::Sender<String>, info: ServerInfo) -> Arc<Self> {
         Arc::new(Self {
             subtitles: RwLock::new(HashMap::new()),
             current_media_path: RwLock::new(None),
             recent: Mutex::new(RecentSubtitles::new(512)),
             mpv_commands,
+            info,
         })
     }
 }
@@ -309,6 +322,7 @@ pub async fn run_server(
     socket_path: &str,
     port: u16,
     expected_mpv_pid: Option<u32>,
+    info: ServerInfo,
 ) -> std::io::Result<()> {
     let mut mpv = MpvStream::connect(socket_path).await?;
     if let Some(expected) = expected_mpv_pid {
@@ -332,7 +346,8 @@ pub async fn run_server(
     );
 
     let (mpv_cmd_tx, mpv_cmd_rx) = mpsc::channel::<String>(16);
-    let state = SharedState::new(mpv_cmd_tx);
+    info!("Serving the page from {}", info.page_path.display());
+    let state = SharedState::new(mpv_cmd_tx, info);
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
     let (playback_tx, _) = watch::channel(Playback::default());
 
@@ -358,6 +373,24 @@ pub async fn run_server(
         let client_playback_rx = playback_tx.subscribe();
 
         tokio::spawn(async move {
+            // Plain HTTP requests (a browser opening http://127.0.0.1:<port>/) get the page;
+            // WebSocket handshakes carry on to handle_client.
+            match crate::http_page::peek_request_head(&stream).await {
+                Ok(Some(head)) if !crate::http_page::is_websocket_upgrade(&head) => {
+                    if let Err(e) =
+                        crate::http_page::serve(stream, &head, &client_state.info.page_path).await
+                    {
+                        debug!("[http] {}: {}", addr, e);
+                    }
+                    return;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(e) => {
+                    debug!("[http] {}: {}", addr, e);
+                    return;
+                }
+            }
             info!("[client:{}] Connected from {}", id, addr);
             if let Err(e) =
                 handle_client(stream, id, client_state, client_rx, client_playback_rx).await
@@ -556,6 +589,13 @@ async fn handle_client(
         let msg = serde_json::json!({ "type": "media_changed", "path": path });
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
+
+    let server_info = serde_json::json!({
+        "type": "server_info",
+        "version": env!("CARGO_PKG_VERSION"),
+        "ffmpeg": { "found": state.info.ffmpeg_version.is_some(), "version": state.info.ffmpeg_version },
+    });
+    ws_tx.send(Message::Text(server_info.to_string().into())).await?;
 
     let initial_playback = *playback_rx.borrow_and_update();
     ws_tx.send(Message::Text(playback_message(&initial_playback).into())).await?;
