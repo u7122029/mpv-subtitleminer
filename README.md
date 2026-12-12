@@ -1,8 +1,4 @@
-## Archived (November 20, 2026)
-
-This project still works perfectly fine, but I no longer use it personally and have no interest in maintaining it, as you can see from the lack of commits. There are better tools for mining now, and you can create your own by asking an AI in a conversation. Feel free to fork this and work on it if you like.
-
----
+> **Fork notice:** this is an actively developed fork of [friedrich-de/mpv-subtitleminer](https://github.com/friedrich-de/mpv-subtitleminer), which was archived on November 20, 2026. See [New in this fork](#new-in-this-fork) for what's been added since.
 
 # mpv-subtitleminer
 
@@ -10,22 +6,157 @@ This is a tool for mpv to enable language learning with subtitle files. We send 
 
 **Warning**: This is an early release. Expect bugs and rough edges.
 
-## Demo
+## Setup
 
-https://github.com/user-attachments/assets/47437d89-54f1-4039-bd17-d1fb8b453725
+### Quick install
+
+1. Install **mpv** (Windows: `winget install mpv`; macOS: `brew install mpv`; Linux: your package manager). On Linux and macOS also install **ffmpeg** (Windows releases include it).
+2. In Anki, install the **AnkiConnect** add-on (code `2055492159`) and keep Anki running while you mine.
+3. Run the installer:
+   - **Windows** (PowerShell):
+     ```powershell
+     irm https://raw.githubusercontent.com/u7122029/mpv-subtitleminer/master/install.ps1 | iex
+     ```
+   - **Linux / macOS**:
+     ```sh
+     curl -fsSL https://raw.githubusercontent.com/u7122029/mpv-subtitleminer/master/install.sh | sh
+     ```
+4. Open a video with subtitles in mpv and press <kbd>Ctrl+o</kbd> to open the page.
+5. Open ⚙ Settings → **Connection**. The setup checklist shows what's working and how to fix what isn't, and can install the ready-made [note types](anki/README.md).
+
+The installer finds mpv's config folder (including portable and Flatpak installs), and copies the server, the page and the mpv script into it. Your `mpv.conf` and `script-opts/mpv-subtitleminer.conf` are left alone. Run it again to update. The page also tells you when a new version is out.
+
+There's no `mpv.conf` editing and no AnkiConnect configuration:
+
+- **mpv:** the script sets up mpv's IPC socket itself. An `input-ipc-server` line you already have is still used.
+- **AnkiConnect:** the page is served by the server at `http://127.0.0.1:<port>/`, an address AnkiConnect accepts with its default settings.
+
+> The installer downloads the latest release of this fork. Until the first one is published, [build from source](#building-from-source) and run it with `-Local` / `--local`.
+
+### Manual install
+
+1. Download the `.zip` for your platform from the [Releases page](https://github.com/u7122029/mpv-subtitleminer/releases) and extract it.
+2. Copy the files from its `mpv` folder into your mpv config folder:
+   - **Windows**: `%APPDATA%\mpv\` (e.g. `C:\Users\YourName\AppData\Roaming\mpv\`). Create the folder if it doesn't exist.
+   - **Linux/macOS**: `~/.config/mpv/`
+   - **Flatpak**: `~/.var/app/io.mpv.Mpv/config/mpv/`
+
+### Opening the page from disk
+
+Pressing <kbd>Ctrl+o</kbd> in mpv (or visiting `http://127.0.0.1:61777/`) is the easiest way to open the page. If you'd rather open `index.html` directly from disk, AnkiConnect blocks it until you add `"null"` to `webCorsOriginList` in its config (Anki → Tools → Add-ons → AnkiConnect → Config):
+
+```json
+{
+  "apiKey": null,
+  "apiLogPath": null,
+  "ignoreOriginList": [],
+  "webBindAddress": "127.0.0.1",
+  "webBindPort": 8765,
+  "webCorsOriginList": ["http://localhost", "null"]
+}
+```
+
+![AnkiConnect CORS config example](img/cors.png)
+
+Settings are stored per address in the browser, so settings saved while using one address (from disk, or a different port) don't carry over to another.
+
+### Building from source
+
+Requirements: [Rust](https://rustup.rs/) (stable, 2024 edition) and [Node.js](https://nodejs.org/) 20 or newer.
+
+```sh
+# Server
+cargo build --release
+
+# Web page (outputs a single self-contained page/dist/index.html)
+cd page
+npm ci
+npm run build
+```
+
+Then install the build into mpv's config folder:
+
+```sh
+./install.sh --local      # Linux / macOS
+.\install.ps1 -Local      # Windows (PowerShell)
+```
+
+The installer copies these files:
+
+| From                                     | To                                       |
+| ---------------------------------------- | ---------------------------------------- |
+| `target/release/mpv-subtitleminer(.exe)` | `mpv/mpv-subtitleminer(.exe)`            |
+| `page/dist/index.html`                   | `mpv/index.html`                         |
+| `mpv/mpv-subtitleminer.lua`              | `mpv/scripts/mpv-subtitleminer.lua`      |
+| `mpv/script-opts/mpv-subtitleminer.conf` | `mpv/script-opts/mpv-subtitleminer.conf` |
+
+The script-opts file is only copied if you don't have one yet. A server that's still running is renamed out of the way and replaced, so you don't need to close mpv first. Restart mpv afterwards.
+
+For page development, `npm run dev` in `page/` serves the page with hot reload.
+
+### Releases
+
+Release zips are on the [Releases page](https://github.com/u7122029/mpv-subtitleminer/releases):
+
+- **Linux (x86_64)**: `mpv-subtitleminer-x86_64-unknown-linux-gnu.zip`
+- **macOS (Intel)**: `mpv-subtitleminer-x86_64-apple-darwin.zip`
+- **macOS (Apple Silicon)**: `mpv-subtitleminer-aarch64-apple-darwin.zip`
+- **Windows (x86_64)**: `mpv-subtitleminer-x86_64-pc-windows-msvc.zip` (includes `ffmpeg.exe`)
+
+The original project's releases are on [its Releases page](https://github.com/friedrich-de/mpv-subtitleminer/releases), but they don't include anything under [New in this fork](#new-in-this-fork).
+
+## New in this fork
+
+**Timeline and playback**
+
+- A time ruler with labelled and minor ticks, and higher-contrast timeline colours.
+- A red playhead that follows mpv's playback position.
+- Drag on the ruler (or the playhead's time label) to scrub through the video.
+- Play/pause button in the top bar, and <kbd>Space</kbd> to toggle play/pause from the page.
+- The timeline scrolls smoothly to each new subtitle.
+- The mpv script picks the study-language track as the primary subtitle and loads the translation as a hidden secondary subtitle, so both stream to the page (<kbd>Ctrl+e</kbd> shows/hides it in mpv).
+
+**Anki**
+
+- Live card preview in Settings, rendered with your note type's own templates and styling.
+- A Yomitan setup guide in Settings shows the marker to use for each field.
+- Fields are mapped automatically by name when you pick a note type.
+- Pick which card to add to with a searchable card picker, not just the newest card.
+- Add the selection as another example on a card that already has a sentence.
+- Secondary lines that line up with your selected primary lines are included automatically.
+- Ready-made note types for both workflows, with an installer, in [`anki/`](anki/README.md).
+
+**Easier setup**
+
+- One-line installers for Windows, Linux and macOS that also update.
+- No `mpv.conf` editing: the mpv script creates its own IPC socket (one per mpv window).
+- No AnkiConnect configuration: the server hosts the page at `http://127.0.0.1:<port>/`; <kbd>Ctrl+o</kbd> in mpv opens it.
+- Setup checklist in Settings → Connection (mpv, AnkiConnect, ffmpeg, versions, updates, note types), with a fix for each problem.
+- Install the ready-made note types from the page.
+- The page tells you when a new release is out.
+
+**Settings**
+
+- Settings fill the whole window, with a left sidebar for Connection, Word mining, Sentence mining, Display & text and Media. <kbd>Esc</kbd> cancels.
 
 ## Features
 
-- Stream subtitles to web front end and interactively look up words.
-- Anki integration via AnkiConnect: Select your note type, make a card and add media.
+- Stream subtitles to a web front end and look up words interactively (e.g. with Yomitan).
+- Anki integration via AnkiConnect: select your note type, make a card and add the sentence, audio and screenshot.
 - Two mining workflows: add to the card you just made, or create a new sentence card from scratch (see [Mining workflows](#mining-workflows)).
 - Replay sentences with audio anytime.
 - Custom regex to clean subtitle text (e.g. strip parentheticals) before display and Anki export.
 - Page title reflects the currently playing media file name.
 - Secondary subtitle support: stream mpv secondary subtitles and export them to Anki.
 - Timeline view: primary and secondary subs are displayed as parallel columns in a vertical timeline, each independently selectable.
-- Overlapping / Simultaneous subtitle handling (Ex: signs, SFX, TL notes) displayed side-by-side in the timeline
+- Overlapping / Simultaneous subtitle handling (Ex: signs, SFX, TL notes) displayed side-by-side in the timeline.
 - Style/Name filter: hide or show subtitle lines by their ASS Style or Name, per track, as a live display filter.
+
+## Demo
+
+From the original project, so it doesn't show this fork's interface:
+
+https://github.com/user-attachments/assets/47437d89-54f1-4039-bd17-d1fb8b453725
 
 ## Mining workflows
 
@@ -38,55 +169,22 @@ The subtitles you select can be mined to Anki in two ways:
 
 Ready-made note types for both workflows (with the Yomitan and field settings to use) are in [`anki/`](anki/README.md).
 
-## Downloads
-
-Grab the matching `.zip` from the GitHub Releases page:
-
-- **Linux (x86_64)**: `mpv-subtitleminer-x86_64-unknown-linux-gnu.zip`
-- **macOS (Intel)**: `mpv-subtitleminer-x86_64-apple-darwin.zip`
-- **macOS (Apple Silicon)**: `mpv-subtitleminer-aarch64-apple-darwin.zip`
-- **Windows (x86_64)**: `mpv-subtitleminer-x86_64-pc-windows-msvc.zip`
-
-## Setup
-
-1. Install **mpv** (Windows: Best use `winget install mpv`).
-2. Download the correct release `.zip` (see “Downloads”) and extract it.
-3. Copy the extracted `mpv` folder into your mpv config directory:
-   - **Windows**: `%APPDATA%\mpv\` (e.g. `C:\Users\YourName\AppData\Roaming\mpv\`).
-     Create the folder if it doesn't exist.
-   - **Linux/macOS**: `~/.config/mpv/`
-   - **Flatpak**: `~/.var/app/io.mpv.Mpv/config/mpv/`
-4. Merge the packaged `mpv.conf` into your existing config (make sure the `input-ipc-server` line is present).
-5. Configure **AnkiConnect** to allow opening `index.html` from disk (file origin = `null`):
-
-   Add `"null"` to `webCorsOriginList` so it looks like:
-
-   ```json
-   {
-     "apiKey": null,
-     "apiLogPath": null,
-     "ignoreOriginList": [],
-     "webBindAddress": "127.0.0.1",
-     "webBindPort": 8765,
-     "webCorsOriginList": ["http://localhost", "null"]
-   }
-   ```
-
-   ![AnkiConnect CORS config example](img/cors.png)
-
 ## Usage
 
 - The server starts automatically with mpv, simply open a video with subtitles.
-- Open `index.html` in your browser. It should automatically connect to the running mpv instance.
-- Press `Ctrl+a` to toggle/restart the server.
+- Press <kbd>Ctrl+o</kbd> in mpv to open the page (served at `http://127.0.0.1:61777/`, or the next port if that one is taken). It connects to mpv automatically.
+- Press `Ctrl+a` (in mpv) to toggle/restart the server.
+- On the page, drag on the time ruler to scrub, and use the play/pause button or <kbd>Space</kbd> to play or pause. <kbd>Space</kbd> does nothing while you're typing in a text field or have Settings open.
+- ⚙ Settings opens a full-window page with sections for Connection, Word mining, Sentence mining, Display & text and Media. <kbd>Esc</kbd> closes it without saving.
 - If the video has both Japanese and English subtitles, the Japanese track is shown and the English one is loaded hidden as mpv's secondary subtitle, so both stream to the page. Press `Ctrl+e` to show/hide the English on screen. Languages are configurable in `script-opts/mpv-subtitleminer.conf`.
 - Selecting primary lines automatically includes the secondary lines that line up with them (dashed outline); click secondary lines to pick them yourself instead.
 
 ## Troubleshooting
 
-1. Connection errors: restart your browser.
-2. Restart the server with `Ctrl+a`.
-3. Ensure everything is at the correct place. The final folder structure should look like this:
+1. Open ⚙ Settings → Connection: the setup checklist says what's wrong and how to fix it.
+2. Connection errors: restart your browser.
+3. Restart the server with `Ctrl+a`.
+4. Ensure everything is at the correct place. The final folder structure should look like this:
 
 ```
 mpv/
@@ -94,11 +192,10 @@ mpv/
 │   └── mpv-subtitleminer.lua
 ├── script-opts/
 │   └── mpv-subtitleminer.conf
-├── mpv.conf
 ├── mpv-subtitleminer.exe
 ├── ffmpeg.exe (optional; if you don't have ffmpeg in PATH)
 └── index.html
 
 ```
 
-4. Open mpv from the command line to see error messages. Press Ctrl+a to restart the server and check for errors.
+5. Open mpv from the command line to see error messages. Press Ctrl+a to restart the server and check for errors.
