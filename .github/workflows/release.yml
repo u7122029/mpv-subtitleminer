@@ -4,13 +4,22 @@ on:
   push:
     branches:
       - release
+  # Run by hand from the Actions tab. With "dry run" ticked (the default) it only builds
+  # and uploads the zips as workflow artifacts, without publishing a release.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build only, don't publish a release
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
+# Never cancel a run part-way: it could leave a half-published release.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -41,12 +50,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: page/package-lock.json
 
@@ -146,23 +155,36 @@ jobs:
           Compress-Archive -Path dist/mpv -DestinationPath "${{ matrix.artifact }}.zip"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.zip
 
   release:
     needs: build
+    if: github.event_name == 'push' || !inputs.dry_run
     runs-on: ubuntu-latest
 
     steps:
+      # Re-running without bumping the version in Cargo.toml would overwrite the published
+      # release's files, so refuse instead.
+      - name: Check the version hasn't been released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released. Bump the version in Cargo.toml first."
+            exit 1
+          fi
+
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.build.outputs.version }}
           name: Release v${{ needs.build.outputs.version }}
@@ -191,3 +213,4 @@ jobs:
             artifacts/mpv-subtitleminer-x86_64-pc-windows-msvc/mpv-subtitleminer-x86_64-pc-windows-msvc.zip
           draft: false
           prerelease: false
+          fail_on_unmatched_files: true
