@@ -114,6 +114,7 @@ The original project's releases are on [its Releases page](https://github.com/fr
 - Drag on the ruler (or the playhead's time label) to scrub through the video.
 - Play/pause button in the top bar, and <kbd>Space</kbd> to toggle play/pause from the page.
 - The timeline scrolls smoothly to each new subtitle.
+- The page shows which video and subtitle tracks mpv has loaded (file name, or the track's title and language when it's embedded in the video). Long names are shortened in the middle; hover for the full path.
 - The mpv script picks the study-language track as the primary subtitle and loads the translation as a hidden secondary subtitle, so both stream to the page (<kbd>Ctrl+e</kbd> shows/hides it in mpv).
 
 **Anki**
@@ -135,6 +136,7 @@ The original project's releases are on [its Releases page](https://github.com/fr
 - No AnkiConnect configuration: the server hosts the page at `http://127.0.0.1:<port>/`; <kbd>Ctrl+o</kbd> in mpv opens it.
 - Setup checklist in Settings → Connection (mpv, AnkiConnect, ffmpeg, versions, updates, note types), with a fix for each problem.
 - Install the ready-made note types from the page.
+- The version is shown next to the name in the page's top bar and in mpv's on-screen messages (`[mpv-subtitleminer v0.5.0]`).
 - One-click updates: the page installs a new release and restarts the server.
 
 **Settings**

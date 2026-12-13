@@ -1,0 +1,167 @@
+<script setup lang="ts">
+  // The video and subtitle tracks mpv has loaded, so it's clear the page is following the
+  // right file. Long names are cut in the middle (keeping the end, which usually holds the
+  // episode number and extension); the full name is in the tooltip.
+  import { computed } from 'vue'
+  import type { LoadedTrack } from '../types/server'
+
+  const props = defineProps<{
+    /** mpv's `path` (a file path or URL), or null when nothing is loaded. */
+    mediaPath: string | null
+    primary: LoadedTrack | null
+    secondary: LoadedTrack | null
+    /** The server reported its tracks (servers before v0.5.0 don't). */
+    tracksKnown: boolean
+  }>()
+
+  // Characters kept whole at the end of a long name.
+  const TAIL = 16
+
+  interface Label {
+    head: string
+    tail: string
+    /** Small note after the name, e.g. "embedded · ja". */
+    note: string
+    full: string
+  }
+
+  function baseName(path: string): string {
+    const clean = path.replace(/[?#].*$/, '').replace(/[\\/]+$/, '')
+    const name = clean.split(/[\\/]/).pop() || path
+    try {
+      return decodeURIComponent(name)
+    } catch {
+      return name
+    }
+  }
+
+  function split(name: string): Pick<Label, 'head' | 'tail'> {
+    // Short names stay whole; long ones keep their last TAIL characters unshrinkable.
+    if (name.length <= TAIL * 2) return { head: name, tail: '' }
+    return { head: name.slice(0, -TAIL), tail: name.slice(-TAIL) }
+  }
+
+  function trackLabel(track: LoadedTrack | null): Label | null {
+    if (!track) return null
+    if (track.external && track.file) {
+      const name = baseName(track.file)
+      return { ...split(name), note: track.lang ?? '', full: track.file }
+    }
+    const name = track.title ?? track.lang ?? `Track ${track.id ?? '?'}`
+    const note = ['embedded', track.title ? track.lang : null].filter(Boolean).join(' · ')
+    const full = [name, track.lang, track.codec, `track ${track.id ?? '?'}`]
+      .filter(Boolean)
+      .join(' · ')
+    return { ...split(name), note, full: `${full} (embedded in the video)` }
+  }
+
+  const video = computed<Label | null>(() => {
+    if (!props.mediaPath) return null
+    return { ...split(baseName(props.mediaPath)), note: '', full: props.mediaPath }
+  })
+  const primaryLabel = computed(() => trackLabel(props.primary))
+  const secondaryLabel = computed(() => trackLabel(props.secondary))
+</script>
+
+<template>
+  <div class="now-playing">
+    <div class="np-item np-video" :title="video?.full ?? 'mpv has no video loaded'">
+      <span class="np-key">Video</span>
+      <span v-if="video" class="np-name">
+        <span class="np-head">{{ video.head }}</span
+        ><span v-if="video.tail" class="np-tail">{{ video.tail }}</span>
+      </span>
+      <span v-else class="np-none">None loaded</span>
+    </div>
+
+    <div
+      v-if="tracksKnown"
+      class="np-item"
+      :title="primaryLabel?.full ?? 'No primary subtitle track selected'"
+    >
+      <span class="np-key">Subtitles</span>
+      <span v-if="primaryLabel" class="np-name">
+        <span class="np-head">{{ primaryLabel.head }}</span
+        ><span v-if="primaryLabel.tail" class="np-tail">{{ primaryLabel.tail }}</span>
+      </span>
+      <span v-else class="np-none">None</span>
+      <span v-if="primaryLabel?.note" class="np-note">{{ primaryLabel.note }}</span>
+    </div>
+
+    <div v-if="secondaryLabel" class="np-item" :title="secondaryLabel.full">
+      <span class="np-key">Secondary</span>
+      <span class="np-name">
+        <span class="np-head">{{ secondaryLabel.head }}</span
+        ><span v-if="secondaryLabel.tail" class="np-tail">{{ secondaryLabel.tail }}</span>
+      </span>
+      <span v-if="secondaryLabel.note" class="np-note">{{ secondaryLabel.note }}</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+  .now-playing {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    min-width: 0;
+    font-size: 0.85em;
+    color: #cfd7e3;
+  }
+
+  .np-item {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    /* Equal shares of the row, each capped at its natural width (short names stay whole and
+       hand their spare room to the long ones). Below the minimum, items wrap to a new line
+       instead of squeezing; overflow is clipped so nothing can overlap its neighbour. */
+    flex: 1 1 0;
+    min-width: min(18em, 100%);
+    max-width: max-content;
+    overflow: hidden;
+  }
+
+  .np-key {
+    flex-shrink: 0;
+    color: #7c8aa1;
+    font-size: 0.85em;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  .np-name {
+    display: flex;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .np-head {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .np-tail {
+    flex-shrink: 0;
+  }
+
+  .np-note {
+    flex-shrink: 0;
+    color: #7c8aa1;
+    white-space: nowrap;
+  }
+
+  .np-none {
+    color: #7c8aa1;
+    font-style: italic;
+  }
+
+  @media (max-width: 640px) {
+    .now-playing {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>

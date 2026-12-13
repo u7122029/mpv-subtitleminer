@@ -1,6 +1,13 @@
 local utils = require("mp.utils")
 local options = require("mp.options")
 
+-- Tag on mpv's on-screen messages; gains the version once the binary has been found
+-- (see read_binary_version), e.g. "[mpv-subtitleminer v0.4.0]".
+local osd_tag = "[mpv-subtitleminer]"
+local function osd(message, duration)
+  mp.osd_message(osd_tag .. " " .. message, duration)
+end
+
 -- Defaults - overridden by script-opts/mpv-subtitleminer.conf
 local opts = {
   -- Either adjust settings here OR in script-opts/mpv-subtitleminer.conf
@@ -37,7 +44,7 @@ end
 
 if #opts.ports == 0 then
   mp.msg.error("No valid ports configured")
-  mp.osd_message("[mpv-subtitleminer] No valid ports configured", 5)
+  osd("No valid ports configured", 5)
   return
 end
 
@@ -51,12 +58,33 @@ local binary_path = utils.join_path(config_folder_path, binary_name)
 -- Verify binary exists
 local info, err = utils.file_info(binary_path)
 if err then
-  mp.osd_message("[mpv-subtitleminer] mpv-subtitleminer binary not found at " .. binary_path, 5)
+  osd("mpv-subtitleminer binary not found at " .. binary_path, 5)
   mp.msg.error("mpv-subtitleminer binary not found at: " .. binary_path)
   return
 else
   mp.msg.info("mpv-subtitleminer binary found at: " .. binary_path)
 end
+
+-- The installed server's version ("mpv-subtitleminer 0.4.0" from --version), shown in the
+-- on-screen tag. Read again on restart, since the page's Update button replaces the binary.
+local function read_binary_version()
+  local result = mp.command_native({
+    name = "subprocess",
+    playback_only = false,
+    capture_stdout = true,
+    capture_stderr = true,
+    args = { binary_path, "--version" },
+  })
+  local version = result and result.status == 0 and result.stdout
+      and result.stdout:match("(%d+%.%d+%.%d+)")
+  if version then
+    osd_tag = "[mpv-subtitleminer v" .. version .. "]"
+    mp.msg.info("mpv-subtitleminer version " .. version)
+  else
+    mp.msg.warn("Could not read the mpv-subtitleminer version")
+  end
+end
+read_binary_version()
 
 -- Find ffmpeg binary (next to mpv-subtitleminer first, then PATH)
 local function find_ffmpeg()
@@ -143,7 +171,7 @@ end
 local mpv_socket = find_mpv_socket()
 if not mpv_socket then
   mp.msg.error("Could not determine mpv IPC socket path")
-  mp.osd_message("[mpv-subtitleminer] Could not set up mpv's IPC socket", 5)
+  osd("Could not set up mpv's IPC socket", 5)
   return
 else
   mp.msg.info("Using mpv IPC socket at: " .. mpv_socket)
@@ -165,7 +193,7 @@ local restart_pending = false
 local function try_start_on_port(port_index)
   if port_index > #opts.ports then
     mp.msg.error("Failed to start server on any port")
-    mp.osd_message("[mpv-subtitleminer] Failed to start server on any port", 5)
+    osd("Failed to start server on any port", 5)
     return
   end
 
@@ -226,8 +254,8 @@ local function try_start_on_port(port_index)
 
     if stderr_text:find("MPV_IPC_PID_MISMATCH") then
       mp.msg.error("mpv IPC socket belongs to a different mpv instance (shared input-ipc-server)")
-      mp.osd_message(
-        "[mpv-subtitleminer]: IPC socket is in use by another mpv instance\nSet a unique input-ipc-server per instance",
+      osd(
+        "IPC socket is in use by another mpv instance\nSet a unique input-ipc-server per instance",
         6)
       current_port = nil
       return
@@ -235,7 +263,7 @@ local function try_start_on_port(port_index)
 
     if stderr_text:find("Failed to connect to mpv socket") or stderr_text:find("Failed to connect to mpv pipe") then
       mp.msg.error("Could not connect to mpv IPC socket at: " .. mpv_socket)
-      mp.osd_message("[mpv-subtitleminer]: can't connect to mpv IPC socket\n" .. mpv_socket, 6)
+      osd("can't connect to mpv IPC socket\n" .. mpv_socket, 6)
       current_port = nil
       return
     end
@@ -250,11 +278,11 @@ local function try_start_on_port(port_index)
       if not success then
         local error_msg = error or "unknown error"
         mp.msg.error("Server exited with error: " .. error_msg)
-        mp.osd_message("[mpv-subtitleminer] server stopped (error)", 3)
+        osd("server stopped (error)", 3)
       else
         local status = result and result.status or "unknown"
         mp.msg.info("Server exited with status: " .. tostring(status))
-        mp.osd_message("[mpv-subtitleminer] server stopped", 2)
+        osd("server stopped", 2)
       end
     end
 
@@ -269,7 +297,7 @@ local function try_start_on_port(port_index)
       if server_process then
         server_running = true
         mp.msg.info("Server confirmed running on port " .. port)
-        mp.osd_message("[mpv-subtitleminer] server started on port " .. port
+        osd("server started on port " .. port
           .. "\nCtrl+o opens the page", 3)
         if opts.auto_open_page and not page_opened then
           open_page()
@@ -278,30 +306,30 @@ local function try_start_on_port(port_index)
     end)
   else
     mp.msg.error("Failed to start server process")
-    mp.osd_message("[mpv-subtitleminer] Failed to start server", 3)
+    osd("Failed to start server", 3)
   end
 end
 
 start_server = function()
   if server_running or server_process then
-    mp.osd_message("[mpv-subtitleminer] Server already running on port " .. (current_port or "unknown"), 2)
+    osd("Server already running on port " .. (current_port or "unknown"), 2)
     return
   end
 
   mp.msg.info("Starting mpv-subtitleminer server...")
-  mp.osd_message("[mpv-subtitleminer] Starting server...", 2)
+  osd("Starting server...", 2)
 
   try_start_on_port(1)
 end
 
 local function stop_server()
   if not server_process then
-    mp.osd_message("[mpv-subtitleminer] Server not running", 2)
+    osd("Server not running", 2)
     return
   end
 
   mp.msg.info("Stopping mpv-subtitleminer server...")
-  mp.osd_message("[mpv-subtitleminer] Stopping server...", 2)
+  osd("Stopping server...", 2)
 
   local proc = server_process
   server_process = nil
@@ -317,6 +345,7 @@ local function restart_server()
     return
   end
   mp.msg.info("Restarting mpv-subtitleminer server...")
+  read_binary_version()
   restart_pending = true
   stop_server()
 end
@@ -325,7 +354,7 @@ end
 -- AnkiConnect accepts it without any CORS changes.
 open_page = function()
   if not (server_running and current_port) then
-    mp.osd_message("[mpv-subtitleminer] Server not running (Ctrl+a starts it)", 3)
+    osd("Server not running (Ctrl+a starts it)", 3)
     return
   end
   local url = "http://127.0.0.1:" .. current_port .. "/"
@@ -339,7 +368,7 @@ open_page = function()
   end
   page_opened = true
   mp.msg.info("Opening " .. url)
-  mp.osd_message("[mpv-subtitleminer] Opening " .. url, 2)
+  osd("Opening " .. url, 2)
   mp.command_native_async({
     name = "subprocess",
     playback_only = false,
@@ -348,7 +377,7 @@ open_page = function()
   }, function(success, result)
     if not success or (result and result.status ~= 0 and result.status ~= nil) then
       mp.msg.warn("Could not open the browser; visit " .. url)
-      mp.osd_message("[mpv-subtitleminer] Open " .. url .. " in your browser", 5)
+      osd("Open " .. url .. " in your browser", 5)
     end
   end)
 end

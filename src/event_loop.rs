@@ -158,6 +158,41 @@ fn playback_message(p: &Playback) -> String {
 pub enum SubtitleEvent {
     New(Subtitle),
     MediaChanged(String),
+    /// The selected primary/secondary subtitle tracks (see `track_summary`).
+    Tracks(Tracks),
+}
+
+/// Summaries of the selected subtitle tracks, for the page's "now playing" line.
+#[derive(Clone, Default)]
+pub struct Tracks {
+    primary: serde_json::Value,
+    secondary: serde_json::Value,
+}
+
+impl Tracks {
+    fn message(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "tracks",
+            "primary": self.primary,
+            "secondary": self.secondary,
+        })
+    }
+}
+
+/// The parts of an mpv `current-tracks/sub` entry the page shows; null when no track is
+/// selected (mpv then sends the property change without `data`).
+fn track_summary(track: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(t) = track.filter(|t| t.is_object()) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::json!({
+        "id": t.get("id"),
+        "title": t.get("title"),
+        "lang": t.get("lang"),
+        "codec": t.get("codec"),
+        "external": t.get("external").and_then(|e| e.as_bool()).unwrap_or(false),
+        "file": t.get("external-filename"),
+    })
 }
 
 /// Identity of an emitted subtitle: track, a coarse start-time bucket (see
@@ -213,6 +248,7 @@ impl RecentSubtitles {
 struct SharedState {
     subtitles: RwLock<HashMap<u64, Subtitle>>,
     current_media_path: RwLock<Option<String>>,
+    current_tracks: RwLock<Tracks>,
     /// Dedup set for the duplicate Dialogue lines mpv re-reports around overlaps.
     /// Held here (not just in `handle_mpv`) so a client `clear` request can reset
     /// it; reset on media change.
@@ -244,6 +280,7 @@ impl SharedState {
         Arc::new(Self {
             subtitles: RwLock::new(HashMap::new()),
             current_media_path: RwLock::new(None),
+            current_tracks: RwLock::new(Tracks::default()),
             recent: Mutex::new(RecentSubtitles::new(512)),
             mpv_commands,
             info,
@@ -430,7 +467,9 @@ async fn handle_mpv(
           {\"command\":[\"observe_property\",6,\"secondary-sub-delay\"]}\n\
           {\"command\":[\"observe_property\",7,\"time-pos\"]}\n\
           {\"command\":[\"observe_property\",8,\"pause\"]}\n\
-          {\"command\":[\"observe_property\",9,\"speed\"]}\n",
+          {\"command\":[\"observe_property\",9,\"speed\"]}\n\
+          {\"command\":[\"observe_property\",10,\"current-tracks/sub\"]}\n\
+          {\"command\":[\"observe_property\",11,\"current-tracks/sub2\"]}\n",
     )
     .await?;
     info!("Connected to mpv, observing subtitle changes");
@@ -502,6 +541,26 @@ async fn handle_mpv(
                     let _ = tx.send(SubtitleEvent::MediaChanged(path));
                 }
             }
+            continue;
+        }
+
+        // Selected primary (10) / secondary (11) subtitle track changed
+        if observer_id == Some(10) || observer_id == Some(11) {
+            let summary = track_summary(json.get("data"));
+            let tracks = {
+                let mut tracks = state.current_tracks.write().await;
+                let slot = if observer_id == Some(10) {
+                    &mut tracks.primary
+                } else {
+                    &mut tracks.secondary
+                };
+                if *slot == summary {
+                    continue;
+                }
+                *slot = summary;
+                tracks.clone()
+            };
+            let _ = tx.send(SubtitleEvent::Tracks(tracks));
             continue;
         }
 
@@ -602,6 +661,8 @@ async fn handle_client(
         let msg = serde_json::json!({ "type": "media_changed", "path": path });
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
+    let tracks = state.current_tracks.read().await.message();
+    ws_tx.send(Message::Text(tracks.to_string().into())).await?;
 
     let server_info = serde_json::json!({
         "type": "server_info",
@@ -642,6 +703,7 @@ async fn handle_client(
                         "type": "media_changed",
                         "path": path,
                     }),
+                    SubtitleEvent::Tracks(tracks) => tracks.message(),
                 };
                 ws_tx.send(Message::Text(msg.to_string().into())).await?;
             }
