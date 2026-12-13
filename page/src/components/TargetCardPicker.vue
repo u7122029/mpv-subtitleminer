@@ -17,6 +17,8 @@
     autoWarning: boolean
     /** Note id of the automatic (newest) target, if there is one. */
     autoNoteId: number | null
+    /** Opens a note in Anki's browser and brings Anki to the front. */
+    openInAnki: (noteId: number) => Promise<void>
   }>()
 
   const emit = defineEmits<{
@@ -147,7 +149,7 @@
     opening.value = noteId
     error.value = null
     try {
-      await anki.openNoteInBrowser(noteId)
+      await props.openInAnki(noteId)
     } catch (err) {
       error.value = `Couldn't open Anki's browser: ${err instanceof Error ? err.message : String(err)}`
     } finally {

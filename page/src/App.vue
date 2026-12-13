@@ -1350,6 +1350,27 @@
   onMounted(() => window.addEventListener('keydown', onPlayPauseKeydown))
   onBeforeUnmount(() => window.removeEventListener('keydown', onPlayPauseKeydown))
 
+  // Opens a note in Anki's browser (card selected, fields in the editor), then asks the
+  // server to bring Anki's windows to the front: AnkiConnect's own attempt is usually
+  // ignored by the OS when Anki isn't the active app, and a web page can't raise another
+  // app's windows. Without a connected server Anki may stay behind the browser.
+  async function showNoteInAnki(noteId: number) {
+    await anki.openNoteInBrowser(noteId)
+    const port = ws.connectedPorts.value[0]
+    if (port !== undefined) ws.send({ request: 'focus_anki' }, port)
+  }
+
+  // Same, from the "Browse" action of the mined-card toast (errors become a toast).
+  async function browseFromToast(noteId: number) {
+    try {
+      await showNoteInAnki(noteId)
+    } catch (err) {
+      toast.error(
+        `Couldn't open Anki's browser: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  }
+
   // ── Scrubbing: drag on the ruler (or the playhead's time label) to seek mpv ─────────────
   // Seeks while dragging are keyframe seeks, sent at most every SCRUB_SEND_MS so mpv can
   // keep up; letting go sends one exact seek to where the pointer ended.
@@ -2004,7 +2025,7 @@
         action: {
           label: 'Browse',
           onClick: () => {
-            void anki.openNoteInBrowser(noteId)
+            void browseFromToast(noteId)
           },
         },
       })
@@ -2765,6 +2786,7 @@
             :auto-label="autoTargetLabel"
             :auto-warning="autoTargetWarning"
             :auto-note-id="targetCardPreview ? targetCardNoteId : null"
+            :open-in-anki="showNoteInAnki"
           />
           <div
             v-if="ankiConfigured && !targetCardError && effectiveTargetNote"

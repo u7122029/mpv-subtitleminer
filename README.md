@@ -122,11 +122,11 @@ The original project's releases are on [its Releases page](https://github.com/fr
 - A Yomitan setup guide in Settings shows the marker to use for each field.
 - Fields are mapped automatically by name when you pick a note type.
 - Pick which card to add to with a searchable card picker, not just the newest card.
-- Each card in the picker has a button that opens it in Anki's browser, with its fields shown in the editor.
+- Each card in the picker has a button that opens it in Anki's browser, with its fields shown in the editor, and brings Anki to the front.
 - Add the selection as another example on a card that already has a sentence.
 - Secondary lines that line up with your selected primary lines are included automatically.
 - Ready-made note types for both workflows, with an installer, in [`anki/`](anki/README.md).
-- Settings → Word mining and Sentence mining link to the matching ready-made note type and can install it or switch to it.
+- Settings → Word mining and Sentence mining link to the docs for the matching ready-made note type, and can install it into Anki (through AnkiConnect, nothing to download) or switch to it.
 
 **Easier setup**
 

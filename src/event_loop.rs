@@ -676,6 +676,9 @@ enum ProtocolRequest {
     Seek { time: f64, exact: Option<bool> },
     /// The page's play/pause button and space-bar hotkey.
     TogglePause,
+    /// After the page opens a card in Anki's browser: bring Anki's windows to the front,
+    /// which the page can't do itself.
+    FocusAnki,
 }
 
 async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) -> Option<String> {
@@ -685,6 +688,13 @@ async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) ->
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
             info!("[client:{}] Cleared subtitle dedup set", client_id);
+            None
+        }
+        ProtocolRequest::FocusAnki => {
+            let raised = tokio::task::spawn_blocking(crate::anki_window::bring_anki_to_front)
+                .await
+                .unwrap_or(false);
+            debug!("[client:{}] Focus Anki: {}", client_id, if raised { "raised" } else { "no window" });
             None
         }
         ProtocolRequest::TogglePause => {

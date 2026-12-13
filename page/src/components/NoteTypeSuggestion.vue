@@ -18,12 +18,17 @@
   <p class="suggestion">
     <span v-if="selected">Using the ready-made note type</span>
     <span v-else>Ready-made note type for this:</span>
-    <a :href="docsUrl" target="_blank" rel="noopener noreferrer">{{ name }}</a>
+    <strong>{{ name }}</strong>
     <span class="sep">·</span>
     <a :href="docsUrl" target="_blank" rel="noopener noreferrer">{{ docsLabel }}</a>
     <template v-if="!installed">
       <span class="sep">·</span>
-      <button type="button" :disabled="installing" @click="emit('install')">
+      <button
+        type="button"
+        :disabled="installing"
+        title="Creates the note type in Anki through AnkiConnect (nothing to download)"
+        @click="emit('install')"
+      >
         {{ installing ? 'Installing…' : 'Install in Anki' }}
       </button>
     </template>
@@ -49,6 +54,11 @@
 
   a {
     color: #8ab4f8;
+  }
+
+  strong {
+    color: #cfd7e3;
+    font-weight: 600;
   }
 
   .sep {
