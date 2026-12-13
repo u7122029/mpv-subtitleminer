@@ -1,7 +1,7 @@
 // Creates the "Subminer Word" and "Subminer Sentence" note types in Anki via
 // AnkiConnect. If a note type already exists, its card templates and styling are
 // updated and any fields missing from it are added (existing fields and notes
-// are never removed or changed).
+// are never removed; see note-types-core.mjs for the one change made to notes).
 //
 // Usage (Anki must be running with AnkiConnect):  node anki/install-note-types.mjs
 // The web page can do the same from Settings → Connection (Setup checklist).

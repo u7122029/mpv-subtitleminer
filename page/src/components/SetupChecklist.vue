@@ -342,6 +342,12 @@
   </ul>
   <p class="checklist-foot">
     Page v{{ pageVersion }} ·
+    <span
+      :class="{ 'version-mismatch': serverInfo && serverInfo.version !== pageVersion }"
+      :title="serverInfo ? '' : 'Shown once the page is connected to mpv'"
+      >Server {{ serverInfo ? `v${serverInfo.version}` : 'not connected' }}</span
+    >
+    ·
     <a :href="RELEASES_URL" target="_blank" rel="noopener noreferrer">Releases</a>
   </p>
 </template>
@@ -444,6 +450,10 @@
 
   .checklist-foot a {
     color: #8ab4f8;
+  }
+
+  .version-mismatch {
+    color: #c9a054;
   }
 
   .mini-btn {

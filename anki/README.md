@@ -33,7 +33,11 @@ Yomitan creates the card, then **Add to word card** fills in the sentence, trans
 
 Yomitan bolds the looked-up word in `Sentence`; when the app replaces the sentence with the full subtitle line it keeps that bold, and the card highlights it.
 
-A card can collect several examples. The first one mined fills Sentence / SentenceTranslation / SentenceAudio / Picture; mining the same card again appends a block (sentence, translation, audio, screenshot) to `MoreExamples`, shown under "More examples" on the back. The selection bar's **Fill card / Add example** toggle overrides the automatic choice.
+A card can collect several examples. The first one mined fills Sentence / SentenceTranslation / SentenceAudio / Picture; mining the same card again appends a block (sentence, translation, audio, screenshot) to `MoreExamples`. The selection bar's **Fill card / Add example** toggle overrides the automatic choice, and its **Examples** menu lists the card's examples and can overwrite any one of them.
+
+The front shows the word, with each example's sentence in a collapsed pane (looked-up word highlighted). The back shows every example in the same box: sentence, translation, audio and screenshot.
+
+Audio in `MoreExamples` is stored as an `<audio>` player rather than `[sound:…]`, because Anki autoplays every `[sound:…]` on a side, including ones inside a collapsed pane on the front. Examples added before this change still use `[sound:…]` and play on the front until they're overwritten.
 
 ## Subminer Sentence (sentence mining)
 

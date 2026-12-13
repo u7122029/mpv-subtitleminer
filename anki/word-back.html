@@ -1,6 +1,5 @@
 <div class="wrap">
   <div class="expression">{{Expression}}</div>
-  {{#Sentence}}<div class="sentence">{{Sentence}}</div>{{/Sentence}}
 
   <hr id="answer" />
 
@@ -11,16 +10,21 @@
 
   {{#Glossary}}<div class="glossary">{{Glossary}}</div>{{/Glossary}}
 
-  {{#SentenceTranslation}}<div class="translation">{{SentenceTranslation}}</div>{{/SentenceTranslation}}
-  {{#SentenceAudio}}<div class="audio">{{SentenceAudio}}</div>{{/SentenceAudio}}
-  {{#Picture}}<div class="picture">{{Picture}}</div>{{/Picture}}
-
-  {{#MoreExamples}}
-  <div class="more-examples">
-    <div class="more-examples-title">More examples</div>
+  <!-- Example 1 comes from the main fields and gets the same box as the further examples
+       in MoreExamples. -->
+  <div class="examples">
+    {{#Sentence}}
+    <div class="ex">
+      <div class="ex-sentence">{{Sentence}}</div>
+      {{#SentenceTranslation}}<div class="ex-translation">{{SentenceTranslation}}</div>{{/SentenceTranslation}}
+      <div class="ex-media">{{SentenceAudio}}{{Picture}}</div>
+    </div>
+    {{/Sentence}}
+    {{^Sentence}}
+    {{#SentenceTranslation}}<div class="ex"><div class="ex-translation">{{SentenceTranslation}}</div></div>{{/SentenceTranslation}}
+    {{/Sentence}}
     {{MoreExamples}}
   </div>
-  {{/MoreExamples}}
 
   {{#Notes}}<div class="notes">{{Notes}}</div>{{/Notes}}
 </div>

@@ -1,4 +1,44 @@
 <div class="wrap">
   <div class="expression">{{Expression}}</div>
-  {{#Sentence}}<div class="sentence">{{Sentence}}</div>{{/Sentence}}
+
+  <!-- Each example is a collapsed pane showing only its sentence; the translation, audio and
+       screenshot wait for the back. The script below splits MoreExamples into one pane per
+       example; without scripts they stay together in a single "More examples" pane. -->
+  <div class="examples front-examples" id="front-examples">
+    {{#Sentence}}
+    <details class="ex-pane">
+      <summary>Example 1</summary>
+      <div class="ex"><div class="ex-sentence">{{Sentence}}</div></div>
+    </details>
+    {{/Sentence}}
+    {{#MoreExamples}}
+    <details class="ex-pane more-src">
+      <summary>More examples</summary>
+      {{MoreExamples}}
+    </details>
+    {{/MoreExamples}}
+  </div>
 </div>
+
+<script>
+  (function () {
+    var root = document.getElementById('front-examples')
+    if (!root) return
+    var count = root.querySelectorAll('details.ex-pane:not(.more-src)').length
+    Array.prototype.forEach.call(root.querySelectorAll('details.more-src'), function (src) {
+      var blocks = Array.prototype.filter.call(src.querySelectorAll('.ex'), function (ex) {
+        return !ex.parentElement.closest('.ex')
+      })
+      blocks.forEach(function (ex) {
+        var pane = document.createElement('details')
+        pane.className = 'ex-pane'
+        var summary = document.createElement('summary')
+        summary.textContent = 'Example ' + ++count
+        pane.appendChild(summary)
+        pane.appendChild(ex)
+        root.insertBefore(pane, src)
+      })
+      if (blocks.length > 0) src.remove()
+    })
+  })()
+</script>
