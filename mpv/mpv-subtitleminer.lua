@@ -158,6 +158,9 @@ local startup_timer = nil
 
 local page_opened = false
 local open_page
+local start_server
+-- Set by restart_server: start again once the stopped server has exited.
+local restart_pending = false
 
 local function try_start_on_port(port_index)
   if port_index > #opts.ports then
@@ -193,6 +196,14 @@ local function try_start_on_port(port_index)
     if startup_timer then
       startup_timer:kill()
       startup_timer = nil
+    end
+
+    if restart_pending then
+      restart_pending = false
+      current_port = nil
+      -- A moment for the old process to let go of its port.
+      mp.add_timeout(0.3, start_server)
+      return
     end
 
     local stderr_text = result and result.stderr or ""
@@ -271,7 +282,7 @@ local function try_start_on_port(port_index)
   end
 end
 
-local function start_server()
+start_server = function()
   if server_running or server_process then
     mp.osd_message("[mpv-subtitleminer] Server already running on port " .. (current_port or "unknown"), 2)
     return
@@ -296,6 +307,18 @@ local function stop_server()
   server_process = nil
   server_running = false
   mp.abort_async_command(proc)
+end
+
+-- Stops the server and starts it again, e.g. after the page installed an update (the server
+-- sends this message itself once the new files are in place).
+local function restart_server()
+  if not server_process then
+    start_server()
+    return
+  end
+  mp.msg.info("Restarting mpv-subtitleminer server...")
+  restart_pending = true
+  stop_server()
 end
 
 -- Opens the page the server hosts. Served over http://127.0.0.1 (not opened from disk) so
@@ -484,6 +507,7 @@ if opts.auto_start then
 end
 
 mp.register_script_message("toggle-subtitleminer", toggle_server)
+mp.register_script_message("restart-subtitleminer", restart_server)
 mp.add_key_binding("Ctrl+a", "toggle-subtitleminer", toggle_server)
 mp.register_script_message("open-subtitleminer-page", function() open_page() end)
 mp.add_key_binding("Ctrl+o", "open-subtitleminer-page", function() open_page() end)

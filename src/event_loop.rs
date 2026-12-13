@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
@@ -221,6 +222,10 @@ struct SharedState {
     /// Sent to each client on connect (`server_info`), for the page's setup checklist and
     /// update notice.
     info: ServerInfo,
+    /// `update_status` messages for every connected page while an update runs.
+    update_events: broadcast::Sender<String>,
+    /// Set while an update runs, so a second click doesn't start another installer.
+    updating: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -229,6 +234,9 @@ pub struct ServerInfo {
     pub page_path: PathBuf,
     /// `ffmpeg -version`'s version string, or None if ffmpeg couldn't be run.
     pub ffmpeg_version: Option<String>,
+    /// The mpv config folder the installer put this server in; None turns off updating
+    /// from the page (see `self_update`).
+    pub install_dir: Option<std::path::PathBuf>,
 }
 
 impl SharedState {
@@ -239,6 +247,8 @@ impl SharedState {
             recent: Mutex::new(RecentSubtitles::new(512)),
             mpv_commands,
             info,
+            update_events: broadcast::channel(16).0,
+            updating: AtomicBool::new(false),
         })
     }
 }
@@ -392,8 +402,9 @@ pub async fn run_server(
                 }
             }
             info!("[client:{}] Connected from {}", id, addr);
+            let local = addr.ip().is_loopback();
             if let Err(e) =
-                handle_client(stream, id, client_state, client_rx, client_playback_rx).await
+                handle_client(stream, id, local, client_state, client_rx, client_playback_rx).await
             {
                 debug!("[client:{}] Disconnected: {}", id, e);
             } else {
@@ -578,6 +589,8 @@ async fn handle_mpv(
 async fn handle_client(
     stream: TcpStream,
     id: u64,
+    // Connected from this computer; only those clients may update the server.
+    local: bool,
     state: Arc<SharedState>,
     mut subtitle_rx: broadcast::Receiver<SubtitleEvent>,
     mut playback_rx: watch::Receiver<Playback>,
@@ -594,11 +607,13 @@ async fn handle_client(
         "type": "server_info",
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": { "found": state.info.ffmpeg_version.is_some(), "version": state.info.ffmpeg_version },
+        "can_update": local && state.info.install_dir.is_some(),
     });
     ws_tx.send(Message::Text(server_info.to_string().into())).await?;
 
     let initial_playback = *playback_rx.borrow_and_update();
     ws_tx.send(Message::Text(playback_message(&initial_playback).into())).await?;
+    let mut update_rx = state.update_events.subscribe();
     let mut playback_tick = interval(PLAYBACK_SEND_INTERVAL);
     playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -631,10 +646,14 @@ async fn handle_client(
                 ws_tx.send(Message::Text(msg.to_string().into())).await?;
             }
 
+            Ok(status) = update_rx.recv() => {
+                ws_tx.send(Message::Text(status.into())).await?;
+            }
+
             Some(msg) = ws_rx.next() => {
                 let msg = msg?;
                 if let Message::Text(text) = msg {
-                    if let Some(response) = handle_request(&text, id, &state).await {
+                    if let Some(response) = handle_request(&text, id, local, &state).await {
                         ws_tx.send(Message::Text(response.into())).await?;
                     }
                 } else if msg.is_close() {
@@ -679,12 +698,74 @@ enum ProtocolRequest {
     /// After the page opens a card in Anki's browser: bring Anki's windows to the front,
     /// which the page can't do itself.
     FocusAnki,
+    /// The page's "Update" button: install release `v<version>` over this installation,
+    /// then have the mpv script restart the server. Progress goes out as `update_status`.
+    Update { version: String },
 }
 
-async fn handle_request(text: &str, client_id: u64, state: &Arc<SharedState>) -> Option<String> {
+fn update_status(state: &str, version: &str, message: Option<&str>) -> String {
+    serde_json::json!({
+        "type": "update_status",
+        "state": state,
+        "version": version,
+        "message": message,
+    })
+    .to_string()
+}
+
+fn start_update(
+    client_id: u64,
+    local: bool,
+    version: String,
+    state: &Arc<SharedState>,
+) -> Option<String> {
+    let refuse = |why: &str| Some(update_status("error", &version, Some(why)));
+    if !local {
+        return refuse("updates can only be started from the computer running mpv");
+    }
+    let Some(dir) = state.info.install_dir.clone() else {
+        return refuse("this server wasn't installed by the installer, so it can't update itself");
+    };
+    if !crate::self_update::is_valid_version(&version) {
+        return refuse("not a release version");
+    }
+    if state.updating.swap(true, Ordering::SeqCst) {
+        return refuse("an update is already running");
+    }
+
+    info!("[client:{}] Updating to v{} in {}", client_id, version, dir.display());
+    let state = state.clone();
+    tokio::spawn(async move {
+        let _ = state.update_events.send(update_status("running", &version, None));
+        match crate::self_update::install(&dir, &version).await {
+            Ok(()) => {
+                info!("[update] Installed v{}; asking the mpv script to restart the server", version);
+                let _ = state.update_events.send(update_status("installed", &version, None));
+                // Give the message a moment to reach the pages before the server goes away.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let cmd = serde_json::json!({ "command": ["script-message", "restart-subtitleminer"] });
+                let _ = state.mpv_commands.send(format!("{}\n", cmd)).await;
+            }
+            Err(e) => {
+                warn!("[update] Failed: {}", e);
+                let _ = state.update_events.send(update_status("error", &version, Some(&e)));
+            }
+        }
+        state.updating.store(false, Ordering::SeqCst);
+    });
+    None
+}
+
+async fn handle_request(
+    text: &str,
+    client_id: u64,
+    local: bool,
+    state: &Arc<SharedState>,
+) -> Option<String> {
     let request: ProtocolRequest = serde_json::from_str(text).ok()?;
 
     match request {
+        ProtocolRequest::Update { version } => start_update(client_id, local, version, state),
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
             info!("[client:{}] Cleared subtitle dedup set", client_id);

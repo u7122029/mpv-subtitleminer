@@ -2,8 +2,8 @@
   // Settings → Connection: live checks for everything the miner needs, each with a hint on
   // how to fix it when it fails.
   import { computed } from 'vue'
-  import type { LatestRelease } from '../services/updates'
-  import { compareVersions, RELEASES_URL } from '../services/updates'
+  import type { LatestRelease, UpdatePhase } from '../services/updates'
+  import { compareVersions, INSTALL_DOCS_URL, RELEASES_URL } from '../services/updates'
   import type { ServerInfo } from '../types/server'
 
   const props = defineProps<{
@@ -23,12 +23,17 @@
     latestRelease: LatestRelease | null
     updateError: string | null
     checkingUpdates: boolean
+    /** The older of the page's and the server's versions. */
+    installedVersion: string
+    updatePhase: UpdatePhase
+    updateMessage: string | null
   }>()
 
   const emit = defineEmits<{
     testAnki: []
     installNoteTypes: []
     checkUpdates: []
+    update: []
   }>()
 
   type State = 'ok' | 'warn' | 'error' | 'pending' | 'off'
@@ -53,7 +58,12 @@
 
   const updateAvailable = computed(
     () =>
-      !!props.latestRelease && compareVersions(props.latestRelease.version, props.pageVersion) > 0,
+      !!props.latestRelease &&
+      compareVersions(props.latestRelease.version, props.installedVersion) > 0,
+  )
+  const canUpdate = computed(() => !!props.serverInfo?.canUpdate)
+  const updating = computed(
+    () => props.updatePhase === 'running' || props.updatePhase === 'restarting',
   )
 
   const checks = computed<Check[]>(() => {
@@ -170,7 +180,31 @@
     }
 
     // Updates
-    if (!props.checkForUpdates) {
+    if (props.updatePhase === 'running') {
+      list.push({
+        id: 'updates',
+        title: 'Updates',
+        state: 'pending',
+        detail: `Installing v${props.latestRelease?.version ?? '?'}…`,
+      })
+    } else if (props.updatePhase === 'restarting') {
+      list.push({
+        id: 'updates',
+        title: 'Updates',
+        state: 'pending',
+        detail: 'Installed; restarting the server…',
+      })
+    } else if (props.updatePhase === 'restart-mpv') {
+      list.push({
+        id: 'updates',
+        title: 'Updates',
+        state: 'warn',
+        detail: 'Installed; restart mpv to finish',
+        help:
+          "The server didn't restart on its own (the mpv script that's running is from an " +
+          'older version). Close mpv and open it again to use the new version.',
+      })
+    } else if (!props.checkForUpdates) {
       list.push({ id: 'updates', title: 'Updates', state: 'off', detail: 'Update check is off' })
     } else if (props.checkingUpdates) {
       list.push({ id: 'updates', title: 'Updates', state: 'pending', detail: 'Checking…' })
@@ -186,7 +220,17 @@
         id: 'updates',
         title: 'Updates',
         state: 'warn',
-        detail: `v${props.latestRelease.version} is available (you have v${props.pageVersion})`,
+        detail: `v${props.latestRelease.version} is available (you have v${props.installedVersion})`,
+        help:
+          props.updatePhase === 'error'
+            ? `The update failed: ${props.updateMessage ?? 'unknown error'}`
+            : canUpdate.value
+              ? undefined
+              : props.serverInfo
+                ? "This server can't update itself (it's older than v0.4.0, or wasn't set up " +
+                  'with the installer). Run the installer once more to update; after that, ' +
+                  'this button does it.'
+                : 'Connect to mpv to update from here.',
       })
     } else {
       list.push({
@@ -239,22 +283,42 @@
           >
             Retry
           </button>
-          <a
-            v-if="check.id === 'updates' && updateAvailable && latestRelease"
-            class="mini-btn primary"
-            :href="latestRelease.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            >Release notes</a
-          >
-          <button
-            v-else-if="check.id === 'updates' && checkForUpdates && !checkingUpdates"
-            class="mini-btn"
-            type="button"
-            @click="emit('checkUpdates')"
-          >
-            Check now
-          </button>
+          <template v-if="check.id === 'updates'">
+            <button
+              v-if="updateAvailable && latestRelease && canUpdate"
+              class="mini-btn primary"
+              type="button"
+              :disabled="updating"
+              title="Downloads and installs the new release, then restarts the server"
+              @click="emit('update')"
+            >
+              {{ updating ? 'Updating…' : `Update to v${latestRelease.version}` }}
+            </button>
+            <a
+              v-else-if="updateAvailable && latestRelease && !updating"
+              class="mini-btn primary"
+              :href="INSTALL_DOCS_URL"
+              target="_blank"
+              rel="noopener noreferrer"
+              >How to update</a
+            >
+            <a
+              v-if="updateAvailable && latestRelease"
+              class="mini-btn"
+              :href="latestRelease.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              >Release notes</a
+            >
+            <button
+              v-if="checkForUpdates && !checkingUpdates && !updating"
+              class="mini-btn"
+              type="button"
+              @click="emit('checkUpdates')"
+            >
+              Check now
+            </button>
+          </template>
           <button
             v-if="check.id === 'notetypes' && ankiStatus === 'connected'"
             class="mini-btn"

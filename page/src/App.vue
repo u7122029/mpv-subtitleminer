@@ -27,7 +27,12 @@
     SUBMINER_NOTE_TYPES,
     installSubminerNoteTypes,
   } from './services/noteTypes'
-  import { compareVersions, fetchLatestRelease, type LatestRelease } from './services/updates'
+  import {
+    compareVersions,
+    fetchLatestRelease,
+    type LatestRelease,
+    type UpdatePhase,
+  } from './services/updates'
   import { isJsonObject, type JsonObject, type JsonValue } from './types/json'
   import type {
     AnkiSettings,
@@ -276,8 +281,17 @@
   const latestRelease = ref<LatestRelease | null>(null)
   const updateError = ref<string | null>(null)
   const checkingUpdates = ref(false)
+  // The older of the page and the server: an update installs both.
+  const installedVersion = computed(() => {
+    const server = serverInfo.value?.version
+    return server && /^\d/.test(server) && compareVersions(server, PAGE_VERSION) < 0
+      ? server
+      : PAGE_VERSION
+  })
   const updateAvailable = computed(
-    () => !!latestRelease.value && compareVersions(latestRelease.value.version, PAGE_VERSION) > 0,
+    () =>
+      !!latestRelease.value &&
+      compareVersions(latestRelease.value.version, installedVersion.value) > 0,
   )
 
   async function checkForUpdates(force = false) {
@@ -293,6 +307,68 @@
     }
   }
   onMounted(() => void checkForUpdates())
+
+  // ── One-click update: the server runs the release's installer, then the mpv script
+  // restarts it; once the new server is back, a page it serves reloads itself.
+  const updatePhase = ref<UpdatePhase>('idle')
+  const updateMessage = ref<string | null>(null)
+  let updateTarget: string | null = null
+  let restartTimer: ReturnType<typeof setTimeout> | undefined
+  const RESTART_WAIT_MS = 20000
+  const updating = computed(
+    () => updatePhase.value === 'running' || updatePhase.value === 'restarting',
+  )
+
+  function updateNow() {
+    const release = latestRelease.value
+    const port = ws.connectedPorts.value[0]
+    if (!release || port === undefined || !serverInfo.value?.canUpdate || updating.value) return
+    updateTarget = release.version
+    updatePhase.value = 'running'
+    updateMessage.value = null
+    if (!ws.send({ request: 'update', version: release.version }, port)) {
+      updatePhase.value = 'error'
+      updateMessage.value = 'Not connected to the server'
+    }
+  }
+
+  function onUpdateStatus(state: string, version: string | null, message: string | null) {
+    if (version) updateTarget = version
+    if (state === 'running') {
+      updatePhase.value = 'running'
+      updateMessage.value = null
+    } else if (state === 'installed') {
+      updatePhase.value = 'restarting'
+      clearTimeout(restartTimer)
+      restartTimer = setTimeout(() => {
+        if (updatePhase.value === 'restarting') updatePhase.value = 'restart-mpv'
+      }, RESTART_WAIT_MS)
+    } else if (state === 'error') {
+      updatePhase.value = 'error'
+      updateMessage.value = message ?? 'Unknown error'
+      toast.error(`Update failed: ${updateMessage.value}`)
+    }
+  }
+
+  // Called with each server_info: the restarted server reports the new version.
+  function onServerVersion(version: string) {
+    if (updatePhase.value !== 'restarting' && updatePhase.value !== 'restart-mpv') return
+    if (version !== updateTarget) return
+    clearTimeout(restartTimer)
+    updatePhase.value = 'idle'
+    const servedByServer =
+      location.protocol === 'http:' &&
+      location.hostname === '127.0.0.1' &&
+      ws.connectedPorts.value.includes(Number(location.port))
+    if (servedByServer) {
+      toast.success(`Updated to v${version}. Reloading the page…`)
+      setTimeout(() => location.reload(), 800)
+    } else {
+      toast.success(
+        `Updated to v${version}. Open the page from mpv (Ctrl+o) to get the new page as well.`,
+      )
+    }
+  }
   watch(
     () => settings.value.connection.checkForUpdates,
     (on) => {
@@ -1251,7 +1327,14 @@
           version: asString(d.version) ?? '?',
           ffmpegFound: ffmpeg.found === true,
           ffmpegVersion: asString(ffmpeg.version),
+          canUpdate: d.can_update === true,
         }
+        onServerVersion(serverInfo.value.version)
+        return
+      }
+
+      if (type === 'update_status') {
+        onUpdateStatus(asString(d.state) ?? '', asString(d.version), asString(d.message))
         return
       }
 
@@ -2403,13 +2486,42 @@
     <header class="topbar">
       <div class="brand">
         <span class="title">mpv-subtitleminer</span>
+        <button
+          v-if="updateAvailable && latestRelease && (serverInfo?.canUpdate || updating)"
+          class="update-pill"
+          type="button"
+          :disabled="updating"
+          :title="
+            updatePhase === 'error'
+              ? `Update failed: ${updateMessage}. Click to try again.`
+              : `You have v${installedVersion}. Downloads and installs v${latestRelease.version}, then restarts the server.`
+          "
+          @click="updateNow"
+        >
+          {{
+            updatePhase === 'running'
+              ? 'Updating…'
+              : updatePhase === 'restarting'
+                ? 'Restarting…'
+                : `Update to v${latestRelease.version}`
+          }}
+        </button>
+        <button
+          v-else-if="updatePhase === 'restart-mpv'"
+          class="update-pill"
+          type="button"
+          title="The update is installed, but the server didn't restart on its own"
+          @click="openSettings('connection')"
+        >
+          Restart mpv to finish updating
+        </button>
         <a
-          v-if="updateAvailable && latestRelease"
+          v-else-if="updateAvailable && latestRelease"
           class="update-pill"
           :href="latestRelease.url"
           target="_blank"
           rel="noopener noreferrer"
-          :title="`You have v${PAGE_VERSION}. Open the release page.`"
+          :title="`You have v${installedVersion}. Open the release page.`"
           >v{{ latestRelease.version }} available</a
         >
         <span class="status" :data-state="ws.status.value">
@@ -2927,9 +3039,13 @@
                   :latest-release="latestRelease"
                   :update-error="updateError"
                   :checking-updates="checkingUpdates"
+                  :installed-version="installedVersion"
+                  :update-phase="updatePhase"
+                  :update-message="updateMessage"
                   @test-anki="testConnection"
                   @install-note-types="installNoteTypes"
                   @check-updates="checkForUpdates(true)"
+                  @update="updateNow"
                 />
               </section>
 
@@ -3647,7 +3763,19 @@
     white-space: nowrap;
   }
 
-  .update-pill:hover {
+  button.update-pill {
+    border: none;
+    font: inherit;
+    font-size: 0.8em;
+    cursor: pointer;
+  }
+
+  button.update-pill:disabled {
+    cursor: default;
+    opacity: 0.75;
+  }
+
+  .update-pill:hover:not(:disabled) {
     background: rgba(61, 220, 151, 0.24);
   }
 
