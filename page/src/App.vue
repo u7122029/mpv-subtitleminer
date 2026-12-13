@@ -1999,7 +1999,7 @@
         action: {
           label: 'Browse',
           onClick: () => {
-            void anki.guiBrowse(`nid:${noteId}`)
+            void anki.openNoteInBrowser(noteId)
           },
         },
       })
@@ -2759,6 +2759,7 @@
             :sentence-field="settings.anki.word.sentenceField"
             :auto-label="autoTargetLabel"
             :auto-warning="autoTargetWarning"
+            :auto-note-id="targetCardPreview ? targetCardNoteId : null"
           />
           <div
             v-if="ankiConfigured && !targetCardError && effectiveTargetNote"
