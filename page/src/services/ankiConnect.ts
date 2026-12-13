@@ -305,3 +305,19 @@ export async function getNewestNoteOfType(modelName: string): Promise<NoteInfo |
 export async function guiBrowse(query: string): Promise<number[]> {
   return invoke<number[]>('guiBrowse', { query })
 }
+
+/**
+ * Opens Anki's card browser on one note and selects its card, so the editor beside the list
+ * shows the note's fields. Brings the browser to the front.
+ */
+export async function openNoteInBrowser(noteId: number): Promise<void> {
+  const cards = await guiBrowse(`nid:${noteId}`)
+  const card = cards[0]
+  if (card === undefined) return
+  try {
+    await invoke<boolean>('guiSelectCard', { card })
+  } catch {
+    // AnkiConnect versions before guiSelectCard only have the older name.
+    await invoke<boolean>('guiSelectNote', { note: card })
+  }
+}

@@ -8,6 +8,7 @@ import wordBack from '../../../anki/word-back.html?raw'
 import sentenceFront from '../../../anki/sentence-front.html?raw'
 import sentenceBack from '../../../anki/sentence-back.html?raw'
 import { invoke } from './ankiConnect'
+import { REPO } from './updates'
 import type { JsonValue } from '../types/json'
 
 const files: Record<string, string> = {
@@ -16,6 +17,13 @@ const files: Record<string, string> = {
   'word-back.html': wordBack,
   'sentence-front.html': sentenceFront,
   'sentence-back.html': sentenceBack,
+}
+
+/** Where each bundled note type's fields and Yomitan setup are documented. */
+const DOCS = `https://github.com/${REPO}/blob/master/anki/README.md`
+export const NOTE_TYPE_DOCS: Record<string, string> = {
+  'Subminer Word': `${DOCS}#subminer-word-word-mining`,
+  'Subminer Sentence': `${DOCS}#subminer-sentence-sentence-mining`,
 }
 
 /** Names of the bundled note types. */

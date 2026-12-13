@@ -15,6 +15,10 @@
     autoLabel: string
     /** The automatic target can't be used (none found / too old): style it as a warning. */
     autoWarning: boolean
+    /** Note id of the automatic (newest) target, if there is one. */
+    autoNoteId: number | null
+    /** Opens a note in Anki's browser and brings Anki to the front. */
+    openInAnki: (noteId: number) => Promise<void>
   }>()
 
   const emit = defineEmits<{
@@ -139,6 +143,20 @@
       ?.scrollIntoView({ block: 'nearest' })
   }
 
+  // Opens the card in Anki's browser (with its fields in the editor) without choosing it.
+  const opening = ref<number | null>(null)
+  async function showInAnki(noteId: number) {
+    opening.value = noteId
+    error.value = null
+    try {
+      await props.openInAnki(noteId)
+    } catch (err) {
+      error.value = `Couldn't open Anki's browser: ${err instanceof Error ? err.message : String(err)}`
+    } finally {
+      opening.value = null
+    }
+  }
+
   const triggerText = computed(() =>
     props.modelValue
       ? `Target: “${props.modelValue.label}” (picked)`
@@ -178,7 +196,24 @@
           @mouseenter="highlighted = 0"
           @click="choose(0)"
         >
-          <span class="picker-front">Newest card (automatic)</span>
+          <span class="picker-row">
+            <span class="picker-front">Newest card (automatic)</span>
+            <button
+              v-if="autoNoteId !== null"
+              type="button"
+              class="picker-browse"
+              :disabled="opening === autoNoteId"
+              title="Show this card and its fields in Anki's browser"
+              aria-label="Show in Anki's browser"
+              @click.stop="showInAnki(autoNoteId)"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M9 2h5v5M14 2 7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"
+                />
+              </svg>
+            </button>
+          </span>
           <span class="picker-meta" :class="{ warning: autoWarning }">{{ autoLabel }}</span>
         </li>
         <li
@@ -195,6 +230,20 @@
           <span class="picker-row">
             <span class="picker-front">{{ frontOf(note) }}</span>
             <span class="picker-age">{{ ageOf(note) }}</span>
+            <button
+              type="button"
+              class="picker-browse"
+              :disabled="opening === note.noteId"
+              title="Show this card and its fields in Anki's browser"
+              aria-label="Show in Anki's browser"
+              @click.stop="showInAnki(note.noteId)"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M9 2h5v5M14 2 7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"
+                />
+              </svg>
+            </button>
           </span>
           <span v-if="sentenceOf(note)" class="picker-meta">{{ sentenceOf(note) }}</span>
         </li>
@@ -210,6 +259,44 @@
 </template>
 
 <style scoped>
+  /* "Show in Anki" button at the end of a row; it doesn't choose the card. */
+  .picker-browse {
+    flex: none;
+    width: 24px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: #8a95a8;
+    cursor: pointer;
+  }
+
+  .picker-browse svg {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .picker-browse:hover:not(:disabled),
+  .picker-browse:focus-visible {
+    color: #e9edf2;
+    border-color: #3a4352;
+    background: #2a313c;
+  }
+
+  .picker-browse:disabled {
+    opacity: 0.5;
+    cursor: progress;
+  }
+
   .picker {
     position: relative;
     min-width: 0;
@@ -316,9 +403,14 @@
 
   .picker-row {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
+    align-items: center;
     gap: 10px;
+  }
+
+  /* Age (and the browse button) sit at the right end of the row. */
+  .picker-age,
+  .picker-front + .picker-browse {
+    margin-left: auto;
   }
 
   .picker-front {
