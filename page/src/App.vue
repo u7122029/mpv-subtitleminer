@@ -7,7 +7,8 @@
   import TimelinePlayhead from './components/TimelinePlayhead.vue'
   import SetupChecklist from './components/SetupChecklist.vue'
   import NoteTypeSuggestion from './components/NoteTypeSuggestion.vue'
-  import type { ServerInfo } from './types/server'
+  import NowPlaying from './components/NowPlaying.vue'
+  import type { LoadedTrack, ServerInfo } from './types/server'
   import type { PickedCard } from './types/anki'
   import {
     computed,
@@ -1261,6 +1262,24 @@
   // (same path) doesn't clear the list - only an actual file change does.
   let lastMediaPath: string | null = null
 
+  // What mpv has loaded, for the "now playing" row under the top bar.
+  const mediaPath = ref<string | null>(null)
+  const primaryTrack = ref<LoadedTrack | null>(null)
+  const secondaryTrack = ref<LoadedTrack | null>(null)
+  const tracksKnown = ref(false)
+
+  function parseLoadedTrack(value: JsonValue | undefined): LoadedTrack | null {
+    if (value === undefined || !isJsonObject(value)) return null
+    return {
+      id: asNumber(value.id),
+      title: asString(value.title),
+      lang: asString(value.lang),
+      codec: asString(value.codec),
+      external: value.external === true,
+      file: asString(value.file),
+    }
+  }
+
   // Anki metadata value for the playing media. Empty when nothing is playing.
   function buildMetadataValue(): string {
     if (!lastMediaPath) return ''
@@ -1317,7 +1336,15 @@
           lastMediaPath = path
           clearMessages()
         }
+        mediaPath.value = path
         document.title = path ? titleFromMediaPath(path) : 'mpv-subtitleminer'
+        return
+      }
+
+      if (type === 'tracks') {
+        primaryTrack.value = parseLoadedTrack(d.primary)
+        secondaryTrack.value = parseLoadedTrack(d.secondary)
+        tracksKnown.value = true
         return
       }
 
@@ -1409,6 +1436,7 @@
         lastPlayback = null
         playbackPaused.value = null
         serverInfo.value = null
+        tracksKnown.value = false
       }
     },
   })
@@ -2486,6 +2514,15 @@
     <header class="topbar">
       <div class="brand">
         <span class="title">mpv-subtitleminer</span>
+        <span
+          class="version"
+          :title="
+            serverInfo && serverInfo.version !== PAGE_VERSION
+              ? `Page v${PAGE_VERSION}, server v${serverInfo.version}`
+              : `Version ${PAGE_VERSION}`
+          "
+          >v{{ PAGE_VERSION }}</span
+        >
         <button
           v-if="updateAvailable && latestRelease && (serverInfo?.canUpdate || updating)"
           class="update-pill"
@@ -2548,6 +2585,14 @@
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
         <button class="btn ghost" type="button" @click="openSettings()">⚙ Settings</button>
       </div>
+      <NowPlaying
+        v-if="ws.status.value === 'connected'"
+        class="topbar-now-playing"
+        :media-path="mediaPath"
+        :primary="primaryTrack"
+        :secondary="secondaryTrack"
+        :tracks-known="tracksKnown"
+      />
     </header>
 
     <main ref="mainRef" class="main">
@@ -3632,6 +3677,18 @@
   .title {
     font-weight: 700;
     letter-spacing: 0.4px;
+  }
+
+  .version {
+    margin-left: -4px;
+    color: #7c8aa1;
+    font-size: 0.8em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Its own full-width row under the title and buttons. */
+  .topbar-now-playing {
+    flex-basis: 100%;
   }
 
   .status {
