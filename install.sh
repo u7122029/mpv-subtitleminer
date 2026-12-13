@@ -101,7 +101,12 @@ else
 
   TMP=$(mktemp -d)
   step "Downloading $TAG"
-  curl -fsSL -o "$TMP/$ASSET" "$URL"
+  # A progress bar in a terminal; silent when the page's Update button runs this into a log.
+  if [ -t 2 ]; then
+    curl -fL --progress-bar -o "$TMP/$ASSET" "$URL"
+  else
+    curl -fsSL -o "$TMP/$ASSET" "$URL"
+  fi
   unzip -q "$TMP/$ASSET" -d "$TMP"
   BIN="$TMP/mpv/mpv-subtitleminer"
   [ -f "$BIN" ] || BIN="$TMP/mpv/mpv-subtitleminer.exe"
