@@ -61,7 +61,7 @@ trap cleanup EXIT INT TERM
 
 # ── Where the files come from ─────────────────────────────────────────────────────────────
 if [ "$LOCAL" = 1 ]; then
-  ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
   BIN="$ROOT/target/release/mpv-subtitleminer"
   [ -f "$BIN" ] || BIN="$ROOT/target/release/mpv-subtitleminer.exe"
   PAGE="$ROOT/page/dist/index.html"
