@@ -68,8 +68,9 @@
     <div class="np-item np-video" :title="video?.full ?? 'mpv has no video loaded'">
       <span class="np-key">Video</span>
       <span v-if="video" class="np-name">
-        <span class="np-head">{{ video.head }}</span
-        ><span v-if="video.tail" class="np-tail">{{ video.tail }}</span>
+        <span class="np-head">{{ video.head }}</span><span v-if="video.tail" class="np-tail">{{
+          video.tail
+        }}</span>
       </span>
       <span v-else class="np-none">None loaded</span>
     </div>
@@ -81,8 +82,11 @@
     >
       <span class="np-key">Subtitles</span>
       <span v-if="primaryLabel" class="np-name">
-        <span class="np-head">{{ primaryLabel.head }}</span
-        ><span v-if="primaryLabel.tail" class="np-tail">{{ primaryLabel.tail }}</span>
+        <span class="np-head">{{ primaryLabel.head }}</span><span
+          v-if="primaryLabel.tail"
+          class="np-tail"
+          >{{ primaryLabel.tail }}</span
+        >
       </span>
       <span v-else class="np-none">None</span>
       <span v-if="primaryLabel?.note" class="np-note">{{ primaryLabel.note }}</span>
@@ -91,8 +95,11 @@
     <div v-if="secondaryLabel" class="np-item" :title="secondaryLabel.full">
       <span class="np-key">Secondary</span>
       <span class="np-name">
-        <span class="np-head">{{ secondaryLabel.head }}</span
-        ><span v-if="secondaryLabel.tail" class="np-tail">{{ secondaryLabel.tail }}</span>
+        <span class="np-head">{{ secondaryLabel.head }}</span><span
+          v-if="secondaryLabel.tail"
+          class="np-tail"
+          >{{ secondaryLabel.tail }}</span
+        >
       </span>
       <span v-if="secondaryLabel.note" class="np-note">{{ secondaryLabel.note }}</span>
     </div>
