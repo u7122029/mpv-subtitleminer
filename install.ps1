@@ -90,8 +90,18 @@ try {
         $tempDir = Join-Path ([IO.Path]::GetTempPath()) ("mpv-subtitleminer-" + [Guid]::NewGuid())
         New-Item -ItemType Directory -Path $tempDir | Out-Null
         $zip = Join-Path $tempDir $asset
-        Write-Step "Downloading $($release.tag_name)"
-        Invoke-WebRequest -Uri $download.browser_download_url -OutFile $zip
+        $sizeMb = [Math]::Round($download.size / 1MB, 1)
+        Write-Step "Downloading $($release.tag_name) ($sizeMb MB)"
+        # curl.exe (built into Windows 10 and 11) draws a progress bar without slowing the
+        # download down, unlike Invoke-WebRequest's. Only in a console: when the page's Update
+        # button runs this, the output goes to a log instead.
+        $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue
+        if ($curl -and -not [Console]::IsErrorRedirected) {
+            & $curl.Source -fL --progress-bar -o $zip $download.browser_download_url
+            if ($LASTEXITCODE -ne 0) { throw "Download failed (curl exit code $LASTEXITCODE)." }
+        } else {
+            Invoke-WebRequest -Uri $download.browser_download_url -OutFile $zip
+        }
         Expand-Archive -Path $zip -DestinationPath $tempDir
         $extracted = Join-Path $tempDir 'mpv'
         $source = @{
