@@ -41,6 +41,70 @@ There's no `mpv.conf` editing and no AnkiConnect configuration:
    - **Linux/macOS**: `~/.config/mpv/`
    - **Flatpak**: `~/.var/app/io.mpv.Mpv/config/mpv/`
 
+### Quick start guide
+
+Your first card, from a fresh install. Keep Anki open throughout.
+
+#### 1. Open the page
+
+1. Open a video with subtitles in mpv. The on-screen message `[mpv-subtitleminer vX.Y.Z] server started` means the server is running.
+2. Press <kbd>Ctrl+o</kbd> in mpv. The page opens in your browser.
+3. Check the top bar: it should say **Connected**, and the row below it names the video and subtitle tracks mpv has loaded. Subtitles appear in the timeline as they play.
+
+#### 2. Check the setup
+
+Open ⚙ **Settings → Connection**. Every line of the **Setup checklist** should be green: mpv, AnkiConnect, ffmpeg and versions. Anything that isn't comes with a hint on how to fix it.
+
+On the **Subminer note types** line, press **Install** to add the ready-made note types to Anki. This is optional, but it's the quickest way to start (any note type works).
+
+#### 3. Choose how you mine
+
+|                  | Word mining                                                                              | Sentence mining                                     |
+| ---------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| **What it does** | Fills in a card you just made with Yomitan: sentence, translation, audio and screenshot. | Makes a new card from the selected subtitles alone. |
+| **You need**     | The [Yomitan](https://yomitan.wiki/) browser extension, set up to add cards to Anki.     | Nothing else.                                       |
+| **Set it up in** | Settings → **Word mining**                                                               | Settings → **Sentence mining**                      |
+
+#### 4. Set it up
+
+**Word mining**
+
+1. In Settings → **Word mining**, press **Install in Anki** and then **Use it** next to _Subminer Word_, or pick your own note type.
+2. Check the field mapping: the fields are matched by name, and the card preview shows what the miner will fill in.
+3. In Yomitan's Anki settings, use the same note type with the field markers from [the note type docs](anki/README.md#subminer-word-word-mining).
+4. Press **Save**.
+
+**Sentence mining**
+
+1. In Settings → **Sentence mining**, choose a deck. Then press **Install in Anki** and **Use it** next to _Subminer Sentence_, or pick your own note type.
+2. Check the field mapping, then press **Save**.
+
+#### 5. Mine a card
+
+**Word mining**
+
+1. Look up a word in a subtitle line with Yomitan and press its add button (**+**) to create the card.
+2. Click the subtitle line(s) you want on the card. The matching translation lines are included automatically.
+3. In the bar at the bottom, check the target (your newest card, or pick another from the list), then press **Add to word card**.
+
+**Sentence mining**
+
+1. Click the subtitle line(s) you want on the card.
+2. Press **Create sentence card** in the bar at the bottom.
+
+A message confirms the card was saved. Its **Browse** button opens the card in Anki.
+
+#### Handy keys
+
+| Where | Key                 | Does                                |
+| ----- | ------------------- | ----------------------------------- |
+| mpv   | <kbd>Ctrl+o</kbd>   | Open the page                       |
+| mpv   | <kbd>Ctrl+a</kbd>   | Stop or start the server            |
+| mpv   | <kbd>Ctrl+e</kbd>   | Show or hide the secondary subtitle |
+| Page  | <kbd>Space</kbd>    | Play or pause                       |
+| Page  | Drag the time ruler | Scrub through the video             |
+| Page  | <kbd>Esc</kbd>      | Close Settings without saving       |
+
 ### Opening the page from disk
 
 Pressing <kbd>Ctrl+o</kbd> in mpv (or visiting `http://127.0.0.1:61777/`) is the easiest way to open the page. If you'd rather open `index.html` directly from disk, AnkiConnect blocks it until you add `"null"` to `webCorsOriginList` in its config (Anki → Tools → Add-ons → AnkiConnect → Config):
