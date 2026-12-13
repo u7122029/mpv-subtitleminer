@@ -1,0 +1,80 @@
+<script setup lang="ts">
+  // One line under a note-type picker pointing at the bundled note type made for that
+  // workflow: a link to its docs, and a button to install it or switch to it.
+  defineProps<{
+    name: string
+    docsUrl: string
+    /** Text of the second docs link, e.g. "fields and Yomitan setup". */
+    docsLabel: string
+    installed: boolean
+    selected: boolean
+    installing: boolean
+  }>()
+
+  const emit = defineEmits<{ install: []; use: [] }>()
+</script>
+
+<template>
+  <p class="suggestion">
+    <span v-if="selected">Using the ready-made note type</span>
+    <span v-else>Ready-made note type for this:</span>
+    <a :href="docsUrl" target="_blank" rel="noopener noreferrer">{{ name }}</a>
+    <span class="sep">·</span>
+    <a :href="docsUrl" target="_blank" rel="noopener noreferrer">{{ docsLabel }}</a>
+    <template v-if="!installed">
+      <span class="sep">·</span>
+      <button type="button" :disabled="installing" @click="emit('install')">
+        {{ installing ? 'Installing…' : 'Install in Anki' }}
+      </button>
+    </template>
+    <template v-else-if="!selected">
+      <span class="sep">·</span>
+      <button type="button" @click="emit('use')">Use it</button>
+    </template>
+    <span v-if="!selected" class="any">Any other note type works too: map its fields below.</span>
+  </p>
+</template>
+
+<style scoped>
+  .suggestion {
+    grid-column: 1 / -1;
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    color: #7e8898;
+    font-size: 0.9em;
+  }
+
+  a {
+    color: #8ab4f8;
+  }
+
+  .sep {
+    color: #4f596b;
+  }
+
+  button {
+    border: 1px solid #2f3846;
+    background: #232934;
+    color: #e9edf2;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 0.95em;
+    cursor: pointer;
+  }
+
+  button:hover:not(:disabled) {
+    background: #2e3643;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: progress;
+  }
+
+  .any {
+    flex-basis: 100%;
+  }
+</style>

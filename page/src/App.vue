@@ -6,6 +6,7 @@
   import TargetCardPicker from './components/TargetCardPicker.vue'
   import TimelinePlayhead from './components/TimelinePlayhead.vue'
   import SetupChecklist from './components/SetupChecklist.vue'
+  import NoteTypeSuggestion from './components/NoteTypeSuggestion.vue'
   import type { ServerInfo } from './types/server'
   import type { PickedCard } from './types/anki'
   import {
@@ -21,7 +22,11 @@
   import { useToast } from './composables/useToast'
   import { useWebSocket } from './composables/useWebSocket'
   import * as anki from './services/ankiConnect'
-  import { SUBMINER_NOTE_TYPES, installSubminerNoteTypes } from './services/noteTypes'
+  import {
+    NOTE_TYPE_DOCS,
+    SUBMINER_NOTE_TYPES,
+    installSubminerNoteTypes,
+  } from './services/noteTypes'
   import { compareVersions, fetchLatestRelease, type LatestRelease } from './services/updates'
   import { isJsonObject, type JsonObject, type JsonValue } from './types/json'
   import type {
@@ -2980,6 +2985,17 @@
                       any card you pick from the selection bar.
                     </p>
 
+                    <NoteTypeSuggestion
+                      name="Subminer Word"
+                      :docs-url="NOTE_TYPE_DOCS['Subminer Word'] ?? ''"
+                      docs-label="fields and Yomitan setup"
+                      :installed="modelNames.includes('Subminer Word')"
+                      :selected="localSettings.word.noteType === 'Subminer Word'"
+                      :installing="installingNoteTypes"
+                      @install="installNoteTypes"
+                      @use="onCardModelChange('word', 'Subminer Word')"
+                    />
+
                     <div class="form-row-2">
                       <label class="form-group">
                         <span>Note type</span>
@@ -3134,6 +3150,17 @@
                   <p class="hint" style="grid-column: 1 / -1">
                     Creates a brand-new card from the selected subtitles (no Yomitan card needed).
                   </p>
+
+                  <NoteTypeSuggestion
+                    name="Subminer Sentence"
+                    :docs-url="NOTE_TYPE_DOCS['Subminer Sentence'] ?? ''"
+                    docs-label="its fields"
+                    :installed="modelNames.includes('Subminer Sentence')"
+                    :selected="localSettings.sentence.noteType === 'Subminer Sentence'"
+                    :installing="installingNoteTypes"
+                    @install="installNoteTypes"
+                    @use="onCardModelChange('sentence', 'Subminer Sentence')"
+                  />
 
                   <div class="form-row-2">
                     <label class="form-group">
