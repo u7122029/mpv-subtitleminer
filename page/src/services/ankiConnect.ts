@@ -195,6 +195,14 @@ export async function storeMediaFile(filename: string, data: string): Promise<st
 }
 
 /**
+ * Read a file from Anki's media folder.
+ * @returns The file's contents as base64, or false if it doesn't exist
+ */
+export async function retrieveMediaFile(filename: string): Promise<string | false> {
+  return invoke<string | false>('retrieveMediaFile', { filename })
+}
+
+/**
  * Update fields of an existing note
  */
 export async function updateNoteFields(

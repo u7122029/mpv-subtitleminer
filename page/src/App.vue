@@ -4,6 +4,7 @@
   import NotePreview from './components/NotePreview.vue'
   import YomitanFieldGuide from './components/YomitanFieldGuide.vue'
   import TargetCardPicker from './components/TargetCardPicker.vue'
+  import CardExamples from './components/CardExamples.vue'
   import TimelinePlayhead from './components/TimelinePlayhead.vue'
   import SetupChecklist from './components/SetupChecklist.vue'
   import NoteTypeSuggestion from './components/NoteTypeSuggestion.vue'
@@ -44,6 +45,7 @@
     WordCardSettings,
   } from './types/settings'
   import { preserveHtmlTags } from './utils/htmlUtils'
+  import { exampleBlock, overwriteExample, readExamples } from './utils/cardExamples'
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
   import { formatAge, formatTimestamp } from './utils/time'
 
@@ -1755,7 +1757,8 @@
   // A card the app has already mined (it has a translation, audio, image or extra
   // example) defaults to "append"; a fresh Yomitan card defaults to "fill". The user can
   // override per card from the selection bar.
-  type ExampleMode = 'fill' | 'append'
+  // "overwrite": replace one chosen example (by number) and keep the others.
+  type ExampleMode = 'fill' | 'append' | 'overwrite'
 
   const fieldHasContent = (note: anki.NoteInfo, field: string) =>
     !!field && (note.fields[field]?.value ?? '').replace(/&nbsp;|\s/g, '') !== ''
@@ -1767,23 +1770,36 @@
     )
   }
 
-  // Number of examples the card holds: the main one plus any extra ones.
-  function exampleCount(note: anki.NoteInfo): number {
-    if (!isAlreadyMined(note)) return 0
-    const { sentenceField, extraExamplesField } = settings.value.anki.word
-    if (extraExamplesField) {
-      const extra = note.fields[extraExamplesField]?.value ?? ''
-      return 1 + (extra.match(/class="ex"/g) ?? []).length
-    }
-    const sentence = sentenceField ? (note.fields[sentenceField]?.value ?? '') : ''
-    return 1 + (sentence.match(/<br\s*\/?>/gi) ?? []).length
-  }
+  const noteFieldGetter = (note: anki.NoteInfo) => (field: string) =>
+    note.fields[field]?.value ?? ''
+
+  // The examples the card holds: the main one plus any extra ones.
+  const noteExamples = (note: anki.NoteInfo) =>
+    readExamples(noteFieldGetter(note), settings.value.anki.word)
+  const exampleCount = (note: anki.NoteInfo) => noteExamples(note).length
+
+  const targetExamples = computed(() =>
+    effectiveTargetNote.value ? noteExamples(effectiveTargetNote.value) : [],
+  )
 
   const exampleModeOverride = ref<ExampleMode | null>(null)
+  // 0-based example to replace in "overwrite" mode.
+  const overwriteIndex = ref<number | null>(null)
   watch(
     () => effectiveTargetNote.value?.noteId,
-    () => (exampleModeOverride.value = null),
+    () => {
+      exampleModeOverride.value = null
+      overwriteIndex.value = null
+    },
   )
+  const chooseExampleMode = (mode: Exclude<ExampleMode, 'overwrite'>) => {
+    exampleModeOverride.value = mode
+    overwriteIndex.value = null
+  }
+  const chooseOverwrite = (index: number) => {
+    exampleModeOverride.value = 'overwrite'
+    overwriteIndex.value = index
+  }
   const defaultExampleMode = (note: anki.NoteInfo | null): ExampleMode =>
     note && isAlreadyMined(note) ? 'append' : 'fill'
   const exampleMode = computed<ExampleMode>(
@@ -2190,14 +2206,13 @@
 
     if (extraExamplesField) {
       // One self-contained block per example: sentence, translation, audio, screenshot.
-      let block = '<div class="ex">'
-      if (sentenceHtml) block += `<div class="ex-sentence">${sentenceHtml}</div>`
-      if (translationHtml) block += `<div class="ex-translation">${translationHtml}</div>`
-      if (audio || image) block += `<div class="ex-media">${audio}${image}</div>`
-      block += '</div>'
-      if (block !== '<div class="ex"></div>') {
-        updates[extraExamplesField] = existing(extraExamplesField) + block
-      }
+      const block = exampleBlock({
+        sentence: sentenceHtml,
+        translation: translationHtml,
+        audio,
+        image,
+      })
+      if (block) updates[extraExamplesField] = existing(extraExamplesField) + block
       return updates
     }
 
@@ -2262,7 +2277,37 @@
         )
         const label = picked ? picked.label : (targetCardPreview.value ?? '')
 
-        if (mode === 'append') {
+        if (mode === 'overwrite') {
+          const index = overwriteIndex.value
+          const examples = noteExamples(targetNote)
+          const old = index === null ? undefined : examples[index]
+          if (index === null || !old) {
+            throw new Error(
+              index === null
+                ? 'Choose which example to overwrite'
+                : `Example #${index + 1} is no longer on the card`,
+            )
+          }
+          const sentence =
+            primaryMsgs.length > 0 ? escapeHtml(joinCleaned(primaryMsgs, cleanSentence)) : ''
+          const translation =
+            secondaryMsgs.length > 0 ? escapeHtml(joinCleaned(secondaryMsgs, cleanSecondary)) : ''
+          // Keep the old example's highlighting (e.g. the bold looked-up word) where the
+          // same text recurs; otherwise highlight it as a newly added example would be.
+          const kept = preserveHtmlTags(old.sentence, sentence)
+          const sentenceHtml =
+            kept !== sentence || !sentence ? kept : highlightInExample(targetNote, sentence)
+          Object.assign(
+            fieldUpdates,
+            overwriteExample(noteFieldGetter(targetNote), settings.value.anki.word, index, {
+              sentence: sentenceHtml,
+              translation,
+              audio: audioField ? (media[audioField] ?? '') : '',
+              image: imageField ? (media[imageField] ?? '') : '',
+            }),
+          )
+          successMessage = `Overwrote example #${index + 1}${label ? ` on “${label}”` : ''}`
+        } else if (mode === 'append') {
           Object.assign(
             fieldUpdates,
             buildAppendUpdates(
@@ -2300,6 +2345,7 @@
         await anki.updateNoteFields(targetNote.noteId, fieldUpdates)
         if (picked) pickedTarget.value = null
         exampleModeOverride.value = null
+        overwriteIndex.value = null
         void updateTargetCardPreview(true)
         const tags = settings.value.anki.word.tags
         if (tags.length > 0) {
@@ -2955,7 +3001,7 @@
               type="button"
               :class="{ active: exampleMode === 'fill' }"
               title="Put this sentence in the card's main sentence, translation, audio and screenshot fields (replacing what's there)"
-              @click="exampleModeOverride = 'fill'"
+              @click="chooseExampleMode('fill')"
             >
               Fill card
             </button>
@@ -2963,10 +3009,15 @@
               type="button"
               :class="{ active: exampleMode === 'append' }"
               title="Keep the card's existing sentence(s) and add this one as another example"
-              @click="exampleModeOverride = 'append'"
+              @click="chooseExampleMode('append')"
             >
               Add example #{{ nextExampleNumber }}
             </button>
+            <CardExamples
+              :examples="targetExamples"
+              :overwrite-index="exampleMode === 'overwrite' ? overwriteIndex : null"
+              @overwrite="chooseOverwrite"
+            />
           </div>
         </template>
         <span v-else class="selection-hint">Click on subtitles to select them for Anki</span>
@@ -4572,7 +4623,11 @@
     flex: none;
     border: 1px solid #2a303a;
     border-radius: 6px;
-    overflow: hidden;
+  }
+
+  /* No overflow: hidden here, so the examples menu can open outside the group. */
+  .mode-toggle > button:first-child {
+    border-radius: 5px 0 0 5px;
   }
 
   .mode-toggle button {

@@ -17,6 +17,7 @@
         "MoreExamples",
         "Notes"
       ],
+      "playerAudioFields": ["MoreExamples"],
       "cardName": "Recognition",
       "front": "word-front.html",
       "back": "word-back.html"
