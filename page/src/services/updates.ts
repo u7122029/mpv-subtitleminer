@@ -5,6 +5,15 @@ import { isJsonObject, type JsonValue } from '../types/json'
 
 export const REPO = 'u7122029/mpv-subtitleminer'
 export const RELEASES_URL = `https://github.com/${REPO}/releases`
+/** The README's one-line installers, for servers that can't update themselves. */
+export const INSTALL_DOCS_URL = `https://github.com/${REPO}#quick-install`
+
+/**
+ * Progress of an update started from the page: the server runs the installer (`running`),
+ * then the mpv script restarts it (`restarting`). `restart-mpv` means the new server didn't
+ * come back on its own, which happens when the running mpv script predates the restart hook.
+ */
+export type UpdatePhase = 'idle' | 'running' | 'restarting' | 'restart-mpv' | 'error'
 const LATEST_URL = `https://api.github.com/repos/${REPO}/releases/latest`
 const CACHE_KEY = 'mpv_subtitle_tool_update_check'
 const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000

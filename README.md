@@ -24,14 +24,14 @@ This is a tool for mpv to enable language learning with subtitle files. We send 
 4. Open a video with subtitles in mpv and press <kbd>Ctrl+o</kbd> to open the page.
 5. Open ⚙ Settings → **Connection**. The setup checklist shows what's working and how to fix what isn't, and can install the ready-made [note types](anki/README.md).
 
-The installer finds mpv's config folder (including portable and Flatpak installs), and copies the server, the page and the mpv script into it. Your `mpv.conf` and `script-opts/mpv-subtitleminer.conf` are left alone. Run it again to update. The page also tells you when a new version is out.
+The installer finds mpv's config folder (including portable and Flatpak installs), and copies the server, the page and the mpv script into it. Your `mpv.conf` and `script-opts/mpv-subtitleminer.conf` are left alone.
+
+**Updating:** when a new version is out, the page shows an **Update to vX** button (top bar and Settings → Connection). It installs the new release and restarts the server, and the page reloads itself. Running the installer again also updates. Servers before v0.4.0 can't update themselves, so update from v0.3.0 or older with the installer once.
 
 There's no `mpv.conf` editing and no AnkiConnect configuration:
 
 - **mpv:** the script sets up mpv's IPC socket itself. An `input-ipc-server` line you already have is still used.
 - **AnkiConnect:** the page is served by the server at `http://127.0.0.1:<port>/`, an address AnkiConnect accepts with its default settings.
-
-> The installer downloads the latest release of this fork. Until the first one is published, [build from source](#building-from-source) and run it with `-Local` / `--local`.
 
 ### Manual install
 
@@ -135,7 +135,7 @@ The original project's releases are on [its Releases page](https://github.com/fr
 - No AnkiConnect configuration: the server hosts the page at `http://127.0.0.1:<port>/`; <kbd>Ctrl+o</kbd> in mpv opens it.
 - Setup checklist in Settings → Connection (mpv, AnkiConnect, ffmpeg, versions, updates, note types), with a fix for each problem.
 - Install the ready-made note types from the page.
-- The page tells you when a new release is out.
+- One-click updates: the page installs a new release and restarts the server.
 
 **Settings**
 

@@ -3,6 +3,7 @@ mod event_loop;
 mod http_page;
 mod media;
 mod mpv_stream;
+mod self_update;
 
 use clap::Parser;
 use event_loop::{ServerInfo, run_server};
@@ -58,9 +59,15 @@ async fn main() {
             .and_then(|exe| exe.parent().map(|dir| dir.join("index.html")))
             .unwrap_or_else(|| PathBuf::from("index.html"))
     });
+    let install_dir = self_update::install_dir();
+    match &install_dir {
+        Some(dir) => log::info!("Installed in {} (the page can update it)", dir.display()),
+        None => log::info!("Not in an installed mpv config folder; updates from the page are off"),
+    }
     let info = ServerInfo {
         page_path,
         ffmpeg_version,
+        install_dir,
     };
 
     if let Err(e) = run_server(&args.socket_path, args.port, args.expected_mpv_pid, info).await {
