@@ -2,9 +2,17 @@
 
 # mpv-subtitleminer
 
-This is a tool for mpv to enable language learning with subtitle files. We send subtitles to a web-front end where you can look up words, create Anki flashcards add the sentence and media to your card. We do this by launching a local Rust server from mpv that connects the web front end to mpv via its IPC interface.
+Learn a language from the shows you watch in mpv. As a video plays, its subtitles stream to a page in your browser, where you can:
 
-**Warning**: This is an early release. Expect bugs and rough edges.
+- **Look up words** with Yomitan or any other pop-up dictionary.
+- **Mine Anki cards** with the sentence, its translation, an audio clip and a screenshot. Add them to a card you just made in Yomitan, or create a new sentence card from scratch.
+- **Follow along on a timeline** that shows the primary and secondary subtitles side by side, replays any line's audio, and lets you scrub through the video.
+
+How it works: an mpv script starts a small local server alongside mpv. The server reads the subtitles over mpv's IPC interface, cuts the audio and screenshots with ffmpeg, and hosts the page at `http://127.0.0.1:61777/`. The page talks to Anki through the AnkiConnect add-on. Everything runs on your computer.
+
+New here? Start with [Quick install](#quick-install), then follow the [Quick start guide](#quick-start-guide) to make your first card.
+
+> **Note:** this is an early release, so expect some rough edges.
 
 ## Setup
 
