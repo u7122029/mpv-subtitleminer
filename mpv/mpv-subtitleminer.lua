@@ -15,6 +15,8 @@ local opts = {
   secondary_sub_langs = "en,eng,english",
   -- Draw the secondary subtitle on screen (toggle while watching with Ctrl+e).
   show_secondary_sub = false,
+  -- Open the page in the browser once the server has started (Ctrl+o opens it any time).
+  auto_open_page = false,
 }
 
 options.read_options(opts, "mpv-subtitleminer")
@@ -41,14 +43,8 @@ end
 
 local platform = mp.get_property_native("platform")
 
-local config_file_path = mp.find_config_file("mpv.conf")
-if not config_file_path then
-  mp.osd_message("[mpv-subtitleminer] Could not find mpv.conf", 5)
-  mp.msg.error("Could not find mpv.conf")
-  return
-end
-
-local config_folder_path = utils.split_path(config_file_path)
+-- mpv's config folder ("~~/"): where the binary, ffmpeg and index.html are installed.
+local config_folder_path = mp.command_native({ "expand-path", "~~/" })
 local binary_name = platform == "windows" and "mpv-subtitleminer.exe" or "mpv-subtitleminer"
 local binary_path = utils.join_path(config_folder_path, binary_name)
 
@@ -104,39 +100,33 @@ end
 local ffmpeg_path = find_ffmpeg()
 local ffmpeg_has_https = check_ffmpeg_https(ffmpeg_path)
 
-local function strip_mpv_conf_value(v)
-  if not v then
-    return v
+local function get_mpv_pid()
+  local pid = mp.get_property_native("pid") or mp.get_property_native("process-id")
+  if type(pid) == "number" and pid > 0 then
+    return pid
   end
-  -- Strip leading %<digits>% if present.
-  v = v:gsub("^%%(%d+)%%", "")
-  return v
+  return nil
 end
 
--- Find the IPC socket path from mpv.conf
+-- The IPC socket the server talks to mpv through. If input-ipc-server is set (mpv.conf
+-- or the command line) that one is used; otherwise this instance gets its own, so no
+-- mpv.conf change is needed and several mpv windows never share a socket.
 local function find_mpv_socket()
-  local file = io.open(config_file_path, "r")
-  if not file then
-    mp.osd_message("Failed to read mpv.conf.", 5)
-    mp.msg.error("Failed to read mpv.conf")
-    return nil
-  end
+  local socket_path = mp.get_property("input-ipc-server") or ""
 
-  local socket_path
-  for line in file:lines() do
-    socket_path = line:match("^input%-ipc%-server%s*=%s*(.+)$")
-    if socket_path then
-      -- Trim trailing whitespace and strip prefix
-      socket_path = strip_mpv_conf_value(socket_path:gsub("%s+$", ""))
-      break
+  if socket_path == "" then
+    local suffix = tostring(get_mpv_pid() or math.random(100000, 999999))
+    if platform == "windows" then
+      socket_path = "\\\\.\\pipe\\mpv-subtitleminer-" .. suffix
+    else
+      socket_path = "/tmp/mpv-subtitleminer-" .. suffix .. ".sock"
     end
-  end
-  file:close()
-
-  if not socket_path then
-    mp.msg.error("input-ipc-server not configured in mpv.conf")
-    mp.osd_message("[mpv-subtitleminer] input-ipc-server not configured in mpv.conf", 5)
-    return nil
+    mp.set_property("input-ipc-server", socket_path)
+    if (mp.get_property("input-ipc-server") or "") ~= socket_path then
+      mp.msg.error("Could not set input-ipc-server to " .. socket_path)
+      return nil
+    end
+    mp.msg.info("Created IPC socket " .. socket_path)
   end
 
   if platform == "windows" then
@@ -153,24 +143,21 @@ end
 local mpv_socket = find_mpv_socket()
 if not mpv_socket then
   mp.msg.error("Could not determine mpv IPC socket path")
-  mp.osd_message("[mpv-subtitleminer] Could not determine mpv IPC socket path", 5)
+  mp.osd_message("[mpv-subtitleminer] Could not set up mpv's IPC socket", 5)
   return
 else
   mp.msg.info("Using mpv IPC socket at: " .. mpv_socket)
 end
+
+local page_path = utils.join_path(config_folder_path, "index.html")
 
 local server_process = nil
 local server_running = false
 local current_port = nil
 local startup_timer = nil
 
-local function get_mpv_pid()
-  local pid = mp.get_property_native("pid") or mp.get_property_native("process-id")
-  if type(pid) == "number" and pid > 0 then
-    return pid
-  end
-  return nil
-end
+local page_opened = false
+local open_page
 
 local function try_start_on_port(port_index)
   if port_index > #opts.ports then
@@ -183,7 +170,7 @@ local function try_start_on_port(port_index)
   mp.msg.info("Trying to start server on port " .. port .. "...")
   current_port = port
 
-  local args = { binary_path, mpv_socket, tostring(port), ffmpeg_path }
+  local args = { binary_path, mpv_socket, tostring(port), ffmpeg_path, "--page-path", page_path }
   local mpv_pid = get_mpv_pid()
   if mpv_pid then
     table.insert(args, "--expected-mpv-pid")
@@ -271,7 +258,11 @@ local function try_start_on_port(port_index)
       if server_process then
         server_running = true
         mp.msg.info("Server confirmed running on port " .. port)
-        mp.osd_message("[mpv-subtitleminer] server started on port " .. port, 3)
+        mp.osd_message("[mpv-subtitleminer] server started on port " .. port
+          .. "\nCtrl+o opens the page", 3)
+        if opts.auto_open_page and not page_opened then
+          open_page()
+        end
       end
     end)
   else
@@ -305,6 +296,38 @@ local function stop_server()
   server_process = nil
   server_running = false
   mp.abort_async_command(proc)
+end
+
+-- Opens the page the server hosts. Served over http://127.0.0.1 (not opened from disk) so
+-- AnkiConnect accepts it without any CORS changes.
+open_page = function()
+  if not (server_running and current_port) then
+    mp.osd_message("[mpv-subtitleminer] Server not running (Ctrl+a starts it)", 3)
+    return
+  end
+  local url = "http://127.0.0.1:" .. current_port .. "/"
+  local args
+  if platform == "windows" then
+    args = { "cmd", "/c", "start", "", url }
+  elseif platform == "darwin" then
+    args = { "open", url }
+  else
+    args = { "xdg-open", url }
+  end
+  page_opened = true
+  mp.msg.info("Opening " .. url)
+  mp.osd_message("[mpv-subtitleminer] Opening " .. url, 2)
+  mp.command_native_async({
+    name = "subprocess",
+    playback_only = false,
+    detach = true,
+    args = args,
+  }, function(success, result)
+    if not success or (result and result.status ~= 0 and result.status ~= nil) then
+      mp.msg.warn("Could not open the browser; visit " .. url)
+      mp.osd_message("[mpv-subtitleminer] Open " .. url .. " in your browser", 5)
+    end
+  end)
 end
 
 local function toggle_server()
@@ -462,6 +485,8 @@ end
 
 mp.register_script_message("toggle-subtitleminer", toggle_server)
 mp.add_key_binding("Ctrl+a", "toggle-subtitleminer", toggle_server)
+mp.register_script_message("open-subtitleminer-page", function() open_page() end)
+mp.add_key_binding("Ctrl+o", "open-subtitleminer-page", function() open_page() end)
 
 mp.register_event("shutdown", function()
   if startup_timer then

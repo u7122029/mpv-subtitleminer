@@ -52,6 +52,8 @@ export interface AnkiSettings {
 }
 
 export interface ConnectionSettings {
+  /** Check GitHub for a newer release (at most once a day). */
+  checkForUpdates: boolean
   host: string
   ports: number[]
 }

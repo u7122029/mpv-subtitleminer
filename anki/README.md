@@ -2,11 +2,13 @@
 
 Two note types built for mpv-subtitleminer's two mining workflows.
 
-Install or update them with Anki running (AnkiConnect required):
+Install or update them with Anki running (AnkiConnect required), either from the page (Settings → Connection → Setup checklist → **Install**), or from a clone with:
 
 ```sh
 node anki/install-note-types.mjs
 ```
+
+Both use the definitions in `note-types.json` and the logic in `note-types-core.mjs`.
 
 Re-running the script updates the card templates and styling of existing note types; fields and notes are never touched. Edit `style.css` and the `*-front.html` / `*-back.html` files, then re-run it.
 

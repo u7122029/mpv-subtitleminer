@@ -5,6 +5,8 @@
   import YomitanFieldGuide from './components/YomitanFieldGuide.vue'
   import TargetCardPicker from './components/TargetCardPicker.vue'
   import TimelinePlayhead from './components/TimelinePlayhead.vue'
+  import SetupChecklist from './components/SetupChecklist.vue'
+  import type { ServerInfo } from './types/server'
   import type { PickedCard } from './types/anki'
   import {
     computed,
@@ -19,6 +21,8 @@
   import { useToast } from './composables/useToast'
   import { useWebSocket } from './composables/useWebSocket'
   import * as anki from './services/ankiConnect'
+  import { SUBMINER_NOTE_TYPES, installSubminerNoteTypes } from './services/noteTypes'
+  import { compareVersions, fetchLatestRelease, type LatestRelease } from './services/updates'
   import { isJsonObject, type JsonObject, type JsonValue } from './types/json'
   import type {
     AnkiSettings,
@@ -62,7 +66,7 @@
         tags: ['mpv-subtitleminer'],
       },
     },
-    connection: { host: '127.0.0.1', ports: [...DEFAULT_PORTS] },
+    connection: { host: '127.0.0.1', ports: [...DEFAULT_PORTS], checkForUpdates: true },
     display: {
       subtitleFontSize: 110,
       secondaryFontSize: 95,
@@ -258,6 +262,56 @@
   // Check Anki once on startup too (not only when Settings opens), so note types, decks
   // and the one-time settings migration below are ready before the first card is mined.
   onMounted(() => void testConnection())
+
+  // ── Setup checklist, update notice and bundled note types ──────────────────────────────
+  const PAGE_VERSION = __APP_VERSION__
+  // Reported by the server on connect (latest wins if several mpv instances are connected).
+  const serverInfo = ref<ServerInfo | null>(null)
+
+  const latestRelease = ref<LatestRelease | null>(null)
+  const updateError = ref<string | null>(null)
+  const checkingUpdates = ref(false)
+  const updateAvailable = computed(
+    () => !!latestRelease.value && compareVersions(latestRelease.value.version, PAGE_VERSION) > 0,
+  )
+
+  async function checkForUpdates(force = false) {
+    if (!settings.value.connection.checkForUpdates || checkingUpdates.value) return
+    checkingUpdates.value = true
+    updateError.value = null
+    try {
+      latestRelease.value = await fetchLatestRelease(force)
+    } catch (err) {
+      updateError.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      checkingUpdates.value = false
+    }
+  }
+  onMounted(() => void checkForUpdates())
+  watch(
+    () => settings.value.connection.checkForUpdates,
+    (on) => {
+      if (on) void checkForUpdates()
+      else latestRelease.value = null
+    },
+  )
+
+  const installingNoteTypes = ref(false)
+  async function installNoteTypes() {
+    if (installingNoteTypes.value) return
+    installingNoteTypes.value = true
+    try {
+      const done = await installSubminerNoteTypes()
+      toast.success(done.length ? done.join('. ') : 'Note types are up to date')
+      await loadModels()
+    } catch (err) {
+      toast.error(
+        `Couldn't install the note types: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    } finally {
+      installingNoteTypes.value = false
+    }
+  }
 
   async function loadModels() {
     if (loadingModels.value) return
@@ -1182,7 +1236,17 @@
           lastMediaPath = path
           clearMessages()
         }
-        document.title = path ? titleFromMediaPath(path) : 'Subtitle Tool Page'
+        document.title = path ? titleFromMediaPath(path) : 'mpv-subtitleminer'
+        return
+      }
+
+      if (type === 'server_info') {
+        const ffmpeg = d.ffmpeg !== undefined && isJsonObject(d.ffmpeg) ? d.ffmpeg : {}
+        serverInfo.value = {
+          version: asString(d.version) ?? '?',
+          ffmpegFound: ffmpeg.found === true,
+          ffmpegVersion: asString(ffmpeg.version),
+        }
         return
       }
 
@@ -1256,6 +1320,7 @@
       if (status !== 'connected') {
         lastPlayback = null
         playbackPaused.value = null
+        serverInfo.value = null
       }
     },
   })
@@ -2311,7 +2376,16 @@
   <div class="app" :style="{ '--selection-bar-height': `${selectionBarHeight}px` }">
     <header class="topbar">
       <div class="brand">
-        <span class="title">MPV Subtitle Tool</span>
+        <span class="title">mpv-subtitleminer</span>
+        <a
+          v-if="updateAvailable && latestRelease"
+          class="update-pill"
+          :href="latestRelease.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          :title="`You have v${PAGE_VERSION}. Open the release page.`"
+          >v{{ latestRelease.version }} available</a
+        >
         <span class="status" :data-state="ws.status.value">
           <span class="dot" aria-hidden="true"></span>
           <span class="label">{{ ws.status.value }}</span>
@@ -2806,6 +2880,31 @@
 
           <div ref="settingsScrollEl" class="settings-page-scroll">
             <div class="settings-page-grid">
+              <section v-show="settingsTab === 'connection'" class="section span-full">
+                <div class="section-header">
+                  <h3>Setup checklist</h3>
+                </div>
+                <SetupChecklist
+                  :mpv-status="ws.status.value"
+                  :mpv-ports="ws.connectedPorts.value"
+                  :configured-ports="settings.connection.ports"
+                  :anki-status="connectionStatus"
+                  :anki-error="connectionError"
+                  :server-info="serverInfo"
+                  :page-version="PAGE_VERSION"
+                  :model-names="modelNames"
+                  :bundled-note-types="SUBMINER_NOTE_TYPES"
+                  :installing-note-types="installingNoteTypes"
+                  :check-for-updates="settings.connection.checkForUpdates"
+                  :latest-release="latestRelease"
+                  :update-error="updateError"
+                  :checking-updates="checkingUpdates"
+                  @test-anki="testConnection"
+                  @install-note-types="installNoteTypes"
+                  @check-updates="checkForUpdates(true)"
+                />
+              </section>
+
               <section v-show="settingsTab === 'connection'" class="section span-half">
                 <div class="section-header">
                   <h3>MPV Connection</h3>
@@ -2826,6 +2925,10 @@
                       placeholder="61777, 61778"
                       @input="(e) => updateLocalPorts((e.target as HTMLInputElement).value)"
                     />
+                  </label>
+                  <label class="toggle-label" style="grid-column: 1 / -1">
+                    <input v-model="localConnection.checkForUpdates" type="checkbox" />
+                    Check for updates (asks GitHub once a day)
                   </label>
                 </div>
               </section>
@@ -3481,6 +3584,21 @@
       background 0.15s ease,
       border-color 0.15s ease,
       color 0.15s ease;
+  }
+
+  .update-pill {
+    margin-left: 10px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(61, 220, 151, 0.14);
+    color: #3ddc97;
+    font-size: 0.8em;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .update-pill:hover {
+    background: rgba(61, 220, 151, 0.24);
   }
 
   .btn.play-pause {

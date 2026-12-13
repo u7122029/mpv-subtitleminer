@@ -20,6 +20,31 @@ pub fn init_ffmpeg_path(path: &str) {
     FFMPEG_PATH.set(resolved).ok();
 }
 
+/// Runs `ffmpeg -version` and returns its version string, or None if ffmpeg can't be run.
+/// Reported to the page so its setup checklist can say whether screenshots/audio will work.
+pub fn probe_ffmpeg_version() -> Option<String> {
+    let out = Command::new(ffmpeg())
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next()?;
+    // "ffmpeg version 7.1-essentials_build-www.gyan.dev Copyright ..." -> "7.1-essentials_build-www.gyan.dev"
+    Some(
+        first
+            .strip_prefix("ffmpeg version ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or(first)
+            .to_string(),
+    )
+}
+
 fn ffmpeg() -> &'static str {
     FFMPEG_PATH.get().map(|s| s.as_str()).unwrap_or("ffmpeg")
 }

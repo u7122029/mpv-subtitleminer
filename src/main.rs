@@ -1,9 +1,11 @@
 mod event_loop;
+mod http_page;
 mod media;
 mod mpv_stream;
 
 use clap::Parser;
-use event_loop::run_server;
+use event_loop::{ServerInfo, run_server};
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -24,6 +26,11 @@ struct Args {
     /// Validate that the IPC socket belongs to this mpv PID
     #[arg(long)]
     expected_mpv_pid: Option<u32>,
+
+    /// The web page to serve at http://127.0.0.1:<port>/ (default: index.html next to
+    /// this binary)
+    #[arg(long)]
+    page_path: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -35,7 +42,27 @@ async fn main() {
     media::init_ffmpeg_path(&args.ffmpeg_path);
     log::info!("Using ffmpeg: {}", args.ffmpeg_path);
 
-    if let Err(e) = run_server(&args.socket_path, args.port, args.expected_mpv_pid).await {
+    let ffmpeg_version = tokio::task::spawn_blocking(media::probe_ffmpeg_version)
+        .await
+        .ok()
+        .flatten();
+    match &ffmpeg_version {
+        Some(v) => log::info!("ffmpeg version {}", v),
+        None => log::warn!("ffmpeg could not be run; screenshots and audio won't work"),
+    }
+
+    let page_path = args.page_path.unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("index.html")))
+            .unwrap_or_else(|| PathBuf::from("index.html"))
+    });
+    let info = ServerInfo {
+        page_path,
+        ffmpeg_version,
+    };
+
+    if let Err(e) = run_server(&args.socket_path, args.port, args.expected_mpv_pid, info).await {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }

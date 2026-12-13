@@ -13,7 +13,8 @@ export default [
 
   {
     languageOptions: {
-      globals: globals.browser,
+      // __APP_VERSION__ is injected by Vite (see vite.config.ts).
+      globals: { ...globals.browser, __APP_VERSION__: 'readonly' },
     },
   },
 

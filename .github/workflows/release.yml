@@ -88,7 +88,6 @@ jobs:
           mkdir -p dist/mpv/scripts dist/mpv/script-opts
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/mpv/
           cp page/dist/index.html dist/mpv/
-          cp mpv/mpv.conf dist/mpv/
           cp mpv/mpv-subtitleminer.lua dist/mpv/scripts/
           cp mpv/script-opts/mpv-subtitleminer.conf dist/mpv/script-opts/
           cd dist && zip -r "../${{ matrix.artifact }}.zip" mpv
@@ -100,7 +99,6 @@ jobs:
           mkdir -p dist/mpv/scripts dist/mpv/script-opts
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/mpv/
           cp page/dist/index.html dist/mpv/
-          cp mpv/mpv.conf dist/mpv/
           cp mpv/mpv-subtitleminer.lua dist/mpv/scripts/
           cp mpv/script-opts/mpv-subtitleminer.conf dist/mpv/script-opts/
           cd dist && zip -r "../${{ matrix.artifact }}.zip" mpv
@@ -143,7 +141,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/mpv/script-opts
           Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" dist/mpv/
           Copy-Item page/dist/index.html dist/mpv/
-          Copy-Item mpv/mpv.conf dist/mpv/
           Copy-Item mpv/mpv-subtitleminer.lua dist/mpv/scripts/
           Copy-Item mpv/script-opts/mpv-subtitleminer.conf dist/mpv/script-opts/
           Compress-Archive -Path dist/mpv -DestinationPath "${{ matrix.artifact }}.zip"
@@ -172,8 +169,21 @@ jobs:
           body: |
             ## mpv-subtitleminer v${{ needs.build.outputs.version }}
 
-            For installation and usage instructions, see the README.md at:
-            - ${{ github.server_url }}/${{ github.repository }}
+            ### Install or update
+
+            Windows (PowerShell):
+            ```powershell
+            irm https://raw.githubusercontent.com/${{ github.repository }}/master/install.ps1 | iex
+            ```
+
+            Linux / macOS:
+            ```sh
+            curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/master/install.sh | sh
+            ```
+
+            Or download the zip for your platform below and copy its `mpv` folder into mpv's config folder.
+
+            For setup and usage instructions, see the README at ${{ github.server_url }}/${{ github.repository }}
           files: |
             artifacts/mpv-subtitleminer-x86_64-unknown-linux-gnu/mpv-subtitleminer-x86_64-unknown-linux-gnu.zip
             artifacts/mpv-subtitleminer-x86_64-apple-darwin/mpv-subtitleminer-x86_64-apple-darwin.zip

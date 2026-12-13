@@ -44,7 +44,7 @@ class AnkiConnectError extends Error {
   }
 }
 
-async function invoke<T>(action: string, params?: JsonValue): Promise<T> {
+export async function invoke<T>(action: string, params?: JsonValue): Promise<T> {
   const request: AnkiRequest = { action, version: API_VERSION }
   if (params) {
     request.params = params
