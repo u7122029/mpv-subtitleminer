@@ -33,6 +33,9 @@ param(
     [string]$Repo = 'u7122029/mpv-subtitleminer'
 )
 
+# Everything runs in a child scope: with `irm ... | iex` the script would otherwise run in the
+# caller's session and leave its preferences and helper functions behind in it.
+& {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is much faster without the progress bar
 
@@ -150,6 +153,12 @@ try {
     Write-Step 'Done'
     Write-Note 'Restart mpv and open a video with subtitles, then press Ctrl+o in mpv to open the page.'
     Write-Note 'Settings > Connection on the page has a setup checklist.'
+} catch {
+    Write-Host "error: $($_.Exception.Message)" -ForegroundColor Red
+    # Run as a file, report failure through the exit code. Not when piped into iex, though:
+    # exit there would close the user's PowerShell window.
+    if ($PSCommandPath) { exit 1 }
 } finally {
     if ($tempDir -and (Test-Path $tempDir)) { Remove-Item $tempDir -Recurse -Force }
+}
 }
