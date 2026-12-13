@@ -134,7 +134,7 @@ Settings are stored per address in the browser, so settings saved while using on
 
 ### Building from source
 
-Requirements: [Rust](https://rustup.rs/) (stable, 2024 edition) and [Node.js](https://nodejs.org/) 20 or newer.
+Requirements: [Rust](https://rustup.rs/) (stable, 2024 edition) and [Node.js](https://nodejs.org/) 22.12 or newer (CI uses 26).
 
 ```sh
 # Server

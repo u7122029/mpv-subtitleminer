@@ -158,8 +158,9 @@
       <p v-if="mappedFields && mappedFields.length" class="legend">
         Filled by the miner:
         <span v-for="(m, i) in mappedFields" :key="m.label">
-          {{ m.label }} → <em>{{ m.field }}</em
-          ><template v-if="i < mappedFields.length - 1">, </template>
+          {{ m.label }} → <em>{{ m.field }}</em><template v-if="i < mappedFields.length - 1"
+            >,
+          </template>
         </span>
       </p>
       <p v-else class="legend">No fields mapped yet: the miner won't change this card.</p>

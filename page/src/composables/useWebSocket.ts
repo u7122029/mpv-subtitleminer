@@ -225,7 +225,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         const data = JSON.parse(rawText) as JsonValue
         options.onMessage?.(data, port)
       } catch {
-        options.onMessage?.({ type: 'raw', data: rawText } as JsonValue, port)
+        options.onMessage?.({ type: 'raw', data: rawText }, port)
       }
     }
 

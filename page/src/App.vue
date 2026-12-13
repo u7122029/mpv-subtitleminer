@@ -2010,7 +2010,7 @@
   const generateMediaFilename = (msgId: number, type: 'audio' | 'image') => {
     const timestamp = Date.now()
     const media = showSettings.value ? localMedia.value : settings.value.media
-    let ext = 'webp'
+    let ext: string
 
     if (type === 'audio') {
       if (media.audioAdvanced) {
