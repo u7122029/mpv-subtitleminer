@@ -2,9 +2,17 @@
 
 # mpv-subtitleminer
 
-This is a tool for mpv to enable language learning with subtitle files. We send subtitles to a web-front end where you can look up words, create Anki flashcards add the sentence and media to your card. We do this by launching a local Rust server from mpv that connects the web front end to mpv via its IPC interface.
+Learn a language from the shows you watch in mpv. As a video plays, its subtitles stream to a page in your browser, where you can:
 
-**Warning**: This is an early release. Expect bugs and rough edges.
+- **Look up words** with Yomitan or any other pop-up dictionary.
+- **Mine Anki cards** with the sentence, its translation, an audio clip and a screenshot. Add them to a card you just made in Yomitan, or create a new sentence card from scratch.
+- **Follow along on a timeline** that shows the primary and secondary subtitles side by side, replays any line's audio, and lets you scrub through the video.
+
+How it works: an mpv script starts a small local server alongside mpv. The server reads the subtitles over mpv's IPC interface, cuts the audio and screenshots with ffmpeg, and hosts the page at `http://127.0.0.1:61777/`. The page talks to Anki through the AnkiConnect add-on. Everything runs on your computer.
+
+New here? Start with [Quick install](#quick-install), then follow the [Quick start guide](#quick-start-guide) to make your first card.
+
+> **Note:** this is an early release, so expect some rough edges.
 
 ## Setup
 
@@ -40,6 +48,70 @@ There's no `mpv.conf` editing and no AnkiConnect configuration:
    - **Windows**: `%APPDATA%\mpv\` (e.g. `C:\Users\YourName\AppData\Roaming\mpv\`). Create the folder if it doesn't exist.
    - **Linux/macOS**: `~/.config/mpv/`
    - **Flatpak**: `~/.var/app/io.mpv.Mpv/config/mpv/`
+
+### Quick start guide
+
+Your first card, from a fresh install. Keep Anki open throughout.
+
+#### 1. Open the page
+
+1. Open a video with subtitles in mpv. The on-screen message `[mpv-subtitleminer vX.Y.Z] server started` means the server is running.
+2. Press <kbd>Ctrl+o</kbd> in mpv. The page opens in your browser.
+3. Check the top bar: it should say **Connected**, and the row below it names the video and subtitle tracks mpv has loaded. Subtitles appear in the timeline as they play.
+
+#### 2. Check the setup
+
+Open ⚙ **Settings → Connection**. Every line of the **Setup checklist** should be green: mpv, AnkiConnect, ffmpeg and versions. Anything that isn't comes with a hint on how to fix it.
+
+On the **Subminer note types** line, press **Install** to add the ready-made note types to Anki. This is optional, but it's the quickest way to start (any note type works).
+
+#### 3. Choose how you mine
+
+|                  | Word mining                                                                              | Sentence mining                                     |
+| ---------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| **What it does** | Fills in a card you just made with Yomitan: sentence, translation, audio and screenshot. | Makes a new card from the selected subtitles alone. |
+| **You need**     | The [Yomitan](https://yomitan.wiki/) browser extension, set up to add cards to Anki.     | Nothing else.                                       |
+| **Set it up in** | Settings → **Word mining**                                                               | Settings → **Sentence mining**                      |
+
+#### 4. Set it up
+
+**Word mining**
+
+1. In Settings → **Word mining**, press **Install in Anki** and then **Use it** next to _Subminer Word_, or pick your own note type.
+2. Check the field mapping: the fields are matched by name, and the card preview shows what the miner will fill in.
+3. In Yomitan's Anki settings, use the same note type with the field markers from [the note type docs](anki/README.md#subminer-word-word-mining).
+4. Press **Save**.
+
+**Sentence mining**
+
+1. In Settings → **Sentence mining**, choose a deck. Then press **Install in Anki** and **Use it** next to _Subminer Sentence_, or pick your own note type.
+2. Check the field mapping, then press **Save**.
+
+#### 5. Mine a card
+
+**Word mining**
+
+1. Look up a word in a subtitle line with Yomitan and press its add button (**+**) to create the card.
+2. Click the subtitle line(s) you want on the card. The matching translation lines are included automatically.
+3. In the bar at the bottom, check the target (your newest card, or pick another from the list), then press **Add to word card**.
+
+**Sentence mining**
+
+1. Click the subtitle line(s) you want on the card.
+2. Press **Create sentence card** in the bar at the bottom.
+
+A message confirms the card was saved. Its **Browse** button opens the card in Anki.
+
+#### Handy keys
+
+| Where | Key                 | Does                                |
+| ----- | ------------------- | ----------------------------------- |
+| mpv   | <kbd>Ctrl+o</kbd>   | Open the page                       |
+| mpv   | <kbd>Ctrl+a</kbd>   | Stop or start the server            |
+| mpv   | <kbd>Ctrl+e</kbd>   | Show or hide the secondary subtitle |
+| Page  | <kbd>Space</kbd>    | Play or pause                       |
+| Page  | Drag the time ruler | Scrub through the video             |
+| Page  | <kbd>Esc</kbd>      | Close Settings without saving       |
 
 ### Opening the page from disk
 
