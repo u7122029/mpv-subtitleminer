@@ -93,7 +93,10 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape') close()
+    if (e.key !== 'Escape') return
+    // Only close the menu; don't also deselect the subtitle lines.
+    e.preventDefault()
+    close()
   }
 
   function toggle() {
