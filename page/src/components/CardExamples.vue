@@ -7,11 +7,25 @@
     examples: CardExample[]
     /** 0-based example chosen to be overwritten, or null when not overwriting. */
     overwriteIndex: number | null
+    /** 0-based example being deleted right now, or null. */
+    deletingIndex: number | null
   }>()
 
   const emit = defineEmits<{
     (e: 'overwrite', index: number): void
+    (e: 'delete', index: number): void
   }>()
+
+  // Example whose Delete button was clicked once and now asks for confirmation.
+  const confirmDelete = ref<number | null>(null)
+  function onDelete(index: number) {
+    if (confirmDelete.value !== index) {
+      confirmDelete.value = index
+      return
+    }
+    confirmDelete.value = null
+    emit('delete', index)
+  }
 
   const open = ref(false)
   const rootRef = ref<HTMLElement | null>(null)
@@ -109,6 +123,7 @@
 
   function close() {
     open.value = false
+    confirmDelete.value = null
     stopAudio()
     document.removeEventListener('pointerdown', onDocumentPointerDown)
     document.removeEventListener('keydown', onKeydown)
@@ -144,7 +159,9 @@
     <div v-if="open" class="examples-pop">
       <div class="examples-head">
         Examples on this card
-        <span class="examples-hint">Pick one to replace with your selection</span>
+        <span class="examples-hint"
+          >Overwrite one with your selection, or delete it from the card</span
+        >
       </div>
       <p v-if="examples.length === 0" class="examples-empty">This card has no examples yet.</p>
       <ol v-else class="examples-list">
@@ -189,14 +206,31 @@
               </template>
             </div>
           </div>
-          <button
-            type="button"
-            class="example-overwrite"
-            :disabled="overwriteIndex === i"
-            @click="choose(i)"
-          >
-            {{ overwriteIndex === i ? 'Chosen' : 'Overwrite' }}
-          </button>
+          <div class="example-actions">
+            <button
+              type="button"
+              class="example-overwrite"
+              :disabled="overwriteIndex === i || deletingIndex !== null"
+              @click="choose(i)"
+            >
+              {{ overwriteIndex === i ? 'Chosen' : 'Overwrite' }}
+            </button>
+            <button
+              type="button"
+              class="example-delete"
+              :class="{ confirm: confirmDelete === i }"
+              :disabled="deletingIndex !== null"
+              :title="
+                confirmDelete === i
+                  ? 'Click again to delete this example from the card in Anki'
+                  : 'Delete this example from the card'
+              "
+              @click="onDelete(i)"
+              @blur="confirmDelete === i && (confirmDelete = null)"
+            >
+              {{ deletingIndex === i ? 'Deleting…' : confirmDelete === i ? 'Delete?' : 'Delete' }}
+            </button>
+          </div>
         </li>
       </ol>
     </div>
@@ -372,9 +406,41 @@
     font-size: 0.75em;
   }
 
-  .example-overwrite {
+  .example-actions {
     flex: none;
     align-self: center;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .example-delete {
+    background: #161b22;
+    border: 1px solid #2a303a;
+    color: #b07a7a;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 0.85em;
+    cursor: pointer;
+  }
+
+  .example-delete:hover:not(:disabled) {
+    border-color: #d46a6a;
+    color: #e08a8a;
+  }
+
+  .example-delete.confirm {
+    background: #3a1c1c;
+    border-color: #d46a6a;
+    color: #ff9b9b;
+  }
+
+  .example-delete:disabled {
+    opacity: 0.6;
+    cursor: progress;
+  }
+
+  .example-overwrite {
     background: #161b22;
     border: 1px solid #2a303a;
     color: #e0b25c;

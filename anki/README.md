@@ -33,7 +33,7 @@ Yomitan creates the card, then **Add to word card** fills in the sentence, trans
 
 Yomitan bolds the looked-up word in `Sentence`; when the app replaces the sentence with the full subtitle line it keeps that bold, and the card highlights it.
 
-A card can collect several examples. The first one mined fills Sentence / SentenceTranslation / SentenceAudio / Picture; mining the same card again appends a block (sentence, translation, audio, screenshot) to `MoreExamples`. The selection bar's **Fill card / Add example** toggle overrides the automatic choice, and its **Examples** menu lists the card's examples and can overwrite any one of them.
+A card can collect several examples. The first one mined fills Sentence / SentenceTranslation / SentenceAudio / Picture; mining the same card again appends a block (sentence, translation, audio, screenshot) to `MoreExamples`. The selection bar's **Fill card / Add example** toggle overrides the automatic choice, and its **Examples** menu lists the card's examples and can overwrite or delete any one of them.
 
 The front shows the word, with each example's sentence in a collapsed pane (looked-up word highlighted). The back shows every example in the same box: sentence, translation, audio and screenshot.
 

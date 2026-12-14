@@ -199,6 +199,106 @@ export function overwriteExample(
   return updates
 }
 
+/** Remove line `index` of a `<br>`-separated field. */
+function removeLine(html: string, index: number): string {
+  const parts = lines(html)
+  if (index >= parts.length) return html
+  parts.splice(index, 1)
+  return parts.join('<br>')
+}
+
+/**
+ * Remove the `index`-th match of `re` in `html`, together with one separator next to it
+ * (`sep` matches a separator at the start of a string, `sepEnd` at the end).
+ */
+function removeNth(html: string, re: RegExp, index: number, sep: RegExp, sepEnd: RegExp): string {
+  const match = Array.from(html.matchAll(re))[index]
+  if (match?.index === undefined) return html
+  let start = match.index
+  let end = start + match[0].length
+  const after = sep.exec(html.slice(end))
+  const before = sepEnd.exec(html.slice(0, start))
+  if (after) end += after[0].length
+  else if (before) start -= before[0].length
+  return html.slice(0, start) + html.slice(end)
+}
+
+/** `<audio src="x">` players → `[sound:x]`, the form the main audio field uses. */
+function playersToSounds(tags: string[]): string {
+  return tags
+    .map((tag) => {
+      if (tag.startsWith('[sound:')) return tag
+      const name = mediaFilename(tag)
+      return name ? `[sound:${name}]` : ''
+    })
+    .join('')
+}
+
+/**
+ * Field updates that delete example `index` (0-based) from the card; later examples move
+ * up one place.
+ *
+ * With an extra-examples field, deleting example #1 moves example #2 (if any) into the
+ * main fields, so the card keeps a main example. The media files stay in Anki's media
+ * folder (Tools → Check Media removes unused ones).
+ */
+export function deleteExample(
+  get: FieldGetter,
+  names: ExampleFieldNames,
+  index: number,
+): Record<string, string> {
+  const { sentenceField, secondaryField, audioField, imageField, extraExamplesField } = names
+  const updates: Record<string, string> = {}
+  const missing = () => new Error(`Example #${index + 1} is no longer on the card`)
+  if (index < 0 || index >= readExamples(get, names).length) throw missing()
+
+  if (extraExamplesField) {
+    const body = parseHtml(get(extraExamplesField))
+    const blocks = exampleBlocks(body)
+
+    if (index > 0) {
+      const block = blocks[index - 1]
+      if (!block) throw missing()
+      block.remove()
+      updates[extraExamplesField] = body.innerHTML.trim()
+      return updates
+    }
+
+    // Example #1: promote the first extra example into the main fields, or clear them.
+    const next = blocks[0]
+    const media = next?.querySelector('.ex-media')?.innerHTML ?? ''
+    if (sentenceField) {
+      updates[sentenceField] = next?.querySelector('.ex-sentence')?.innerHTML ?? ''
+    }
+    if (secondaryField) {
+      updates[secondaryField] = next?.querySelector('.ex-translation')?.innerHTML ?? ''
+    }
+    if (audioField) updates[audioField] = playersToSounds(audioTags(media))
+    if (imageField) updates[imageField] = images(media).join('')
+    if (next) {
+      next.remove()
+      updates[extraExamplesField] = body.innerHTML.trim()
+    }
+    return updates
+  }
+
+  if (sentenceField) updates[sentenceField] = removeLine(get(sentenceField), index)
+  if (secondaryField) updates[secondaryField] = removeLine(get(secondaryField), index)
+  if (audioField) {
+    updates[audioField] = removeNth(get(audioField), SOUND_RE, index, /^\s+/, /\s+$/)
+  }
+  if (imageField) {
+    updates[imageField] = removeNth(
+      get(imageField),
+      IMG_RE,
+      index,
+      /^\s*<br\s*\/?>/i,
+      /<br\s*\/?>\s*$/i,
+    )
+  }
+  return updates
+}
+
 /** Media filename of a `[sound:…]`, `<audio src="…">` or `<img src="…">` tag. */
 export function mediaFilename(tag: string): string | null {
   const sound = /^\[sound:([^\]]*)\]$/.exec(tag)
