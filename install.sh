@@ -93,10 +93,20 @@ else
   RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API") \
     || die "couldn't find a release at $API. If none has been published yet, build from source and run ./install.sh --local"
   # No jq needed: pick the download URL that ends in the asset name.
-  URL=$(printf '%s\n' "$RELEASE_JSON" | grep -o '"browser_download_url": *"[^"]*"' \
-        | sed 's/.*"\(https[^"]*\)"$/\1/' | grep "/$ASSET\$" | head -n 1)
+  asset_url() {
+    printf '%s\n' "$RELEASE_JSON" | grep -o '"browser_download_url": *"[^"]*"' \
+      | sed 's/.*"\(https[^"]*\)"$/\1/' | grep "/$1\$" | head -n 1
+  }
+  URL=$(asset_url "$ASSET")
   TAG=$(printf '%s\n' "$RELEASE_JSON" | grep -o '"tag_name": *"[^"]*"' | head -n 1 \
         | sed 's/.*"\([^"]*\)"$/\1/')
+  # The Apple Silicon build is optional in the release workflow. Without it, fall back to
+  # the Intel build, which runs under Rosetta 2.
+  if [ -z "$URL" ] && [ "$ASSET" = "mpv-subtitleminer-aarch64-apple-darwin.zip" ]; then
+    ASSET="mpv-subtitleminer-x86_64-apple-darwin.zip"
+    URL=$(asset_url "$ASSET")
+    [ -z "$URL" ] || note "Release ${TAG:-?} has no Apple Silicon build; using the Intel build (needs Rosetta 2: softwareupdate --install-rosetta)"
+  fi
   [ -n "$URL" ] || die "release ${TAG:-?} has no $ASSET"
 
   TMP=$(mktemp -d)

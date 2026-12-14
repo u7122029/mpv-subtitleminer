@@ -24,6 +24,8 @@ concurrency:
 jobs:
   build:
     strategy:
+      # Let the other platforms finish even if one fails.
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
@@ -34,19 +36,21 @@ jobs:
             artifact: mpv-subtitleminer-x86_64-apple-darwin
             bin: mpv-subtitleminer
             target: x86_64-apple-darwin
+          # Optional: GitHub's Apple Silicon runners are often short on capacity, and a job
+          # that never gets a runner is cancelled. The release goes out without this zip
+          # rather than waiting; install.sh falls back to the Intel build under Rosetta 2.
           - os: macos-latest
             artifact: mpv-subtitleminer-aarch64-apple-darwin
             bin: mpv-subtitleminer
             target: aarch64-apple-darwin
+            optional: true
           - os: windows-latest
             artifact: mpv-subtitleminer-x86_64-pc-windows-msvc
             bin: mpv-subtitleminer.exe
             target: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.os }}
-
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    continue-on-error: ${{ matrix.optional == true }}
 
     steps:
       - name: Checkout repository
@@ -68,14 +72,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-
-      - name: Get version
-        id: version
-        shell: bash
-        run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
 
       - name: Build Rust binary
         run: cargo build --release --locked --target ${{ matrix.target }}
@@ -162,16 +158,28 @@ jobs:
 
   release:
     needs: build
-    if: github.event_name == 'push' || !inputs.dry_run
+    # always(): run even when a build was cancelled or failed. The "Check the required
+    # builds" step below decides whether there's enough to publish.
+    if: always() && (github.event_name == 'push' || !inputs.dry_run)
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
       # Re-running without bumping the version in Cargo.toml would overwrite the published
       # release's files, so refuse instead.
       - name: Check the version hasn't been released
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.build.outputs.version }}
+          TAG: v${{ steps.version.outputs.version }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::$TAG is already released. Bump the version in Cargo.toml first."
@@ -183,13 +191,35 @@ jobs:
         with:
           path: artifacts
 
+      # Linux, Intel macOS and Windows must all be there; Apple Silicon is optional.
+      - name: Check the required builds
+        id: builds
+        run: |
+          missing=0
+          for a in mpv-subtitleminer-x86_64-unknown-linux-gnu \
+                   mpv-subtitleminer-x86_64-apple-darwin \
+                   mpv-subtitleminer-x86_64-pc-windows-msvc; do
+            if [ ! -f "artifacts/$a/$a.zip" ]; then
+              echo "::error::The $a build is missing, so not releasing."
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          arm=mpv-subtitleminer-aarch64-apple-darwin
+          if [ -f "artifacts/$arm/$arm.zip" ]; then
+            echo "arm_note=" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The Apple Silicon build is missing; releasing without it."
+            echo "arm_note=Apple Silicon Macs: there's no native build in this release, so the installer uses the Intel build, which runs under Rosetta 2." >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ needs.build.outputs.version }}
-          name: Release v${{ needs.build.outputs.version }}
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Release v${{ steps.version.outputs.version }}
           body: |
-            ## mpv-subtitleminer v${{ needs.build.outputs.version }}
+            ## mpv-subtitleminer v${{ steps.version.outputs.version }}
 
             ### Install or update
 
@@ -205,12 +235,10 @@ jobs:
 
             Or download the zip for your platform below and copy its `mpv` folder into mpv's config folder.
 
+            ${{ steps.builds.outputs.arm_note }}
+
             For setup and usage instructions, see the README at ${{ github.server_url }}/${{ github.repository }}
-          files: |
-            artifacts/mpv-subtitleminer-x86_64-unknown-linux-gnu/mpv-subtitleminer-x86_64-unknown-linux-gnu.zip
-            artifacts/mpv-subtitleminer-x86_64-apple-darwin/mpv-subtitleminer-x86_64-apple-darwin.zip
-            artifacts/mpv-subtitleminer-aarch64-apple-darwin/mpv-subtitleminer-aarch64-apple-darwin.zip
-            artifacts/mpv-subtitleminer-x86_64-pc-windows-msvc/mpv-subtitleminer-x86_64-pc-windows-msvc.zip
+          files: artifacts/*/*.zip
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
