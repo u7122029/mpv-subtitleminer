@@ -45,7 +45,7 @@
     WordCardSettings,
   } from './types/settings'
   import { preserveHtmlTags } from './utils/htmlUtils'
-  import { exampleBlock, overwriteExample, readExamples } from './utils/cardExamples'
+  import { deleteExample, exampleBlock, overwriteExample, readExamples } from './utils/cardExamples'
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
   import { formatAge, formatTimestamp } from './utils/time'
 
@@ -1841,6 +1841,48 @@
     exampleModeOverride.value = 'overwrite'
     overwriteIndex.value = index
   }
+
+  // Delete one example from the target card (from the Examples menu).
+  const deletingExample = ref<number | null>(null)
+  async function deleteTargetExample(index: number) {
+    const shown = effectiveTargetNote.value
+    const expected = targetExamples.value[index]
+    if (!shown || !expected || deletingExample.value !== null) return
+    deletingExample.value = index
+    try {
+      // Re-read the card and make sure the example is still the one the menu showed, so
+      // an edit made in Anki meanwhile can't make this delete a different example.
+      const note = await anki.getNote(shown.noteId)
+      if (!note) throw new Error('The card no longer exists in Anki')
+      const current = noteExamples(note)[index]
+      if (
+        !current ||
+        current.sentence !== expected.sentence ||
+        current.translation !== expected.translation
+      ) {
+        throw new Error('The card was changed in Anki. Check its examples and try again.')
+      }
+      await anki.updateNoteFields(
+        note.noteId,
+        deleteExample(noteFieldGetter(note), settings.value.anki.word, index),
+      )
+      // Keep an "Overwrite #k" choice pointing at the same example.
+      if (overwriteIndex.value !== null) {
+        if (overwriteIndex.value === index) {
+          overwriteIndex.value = null
+          exampleModeOverride.value = null
+        } else if (overwriteIndex.value > index) {
+          overwriteIndex.value--
+        }
+      }
+      toast.success(`Deleted example #${index + 1}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete the example')
+    } finally {
+      await updateTargetCardPreview(true)
+      deletingExample.value = null
+    }
+  }
   const defaultExampleMode = (note: anki.NoteInfo | null): ExampleMode =>
     note && isAlreadyMined(note) ? 'append' : 'fill'
   const exampleMode = computed<ExampleMode>(
@@ -3070,7 +3112,9 @@
             <CardExamples
               :examples="targetExamples"
               :overwrite-index="exampleMode === 'overwrite' ? overwriteIndex : null"
+              :deleting-index="deletingExample"
               @overwrite="chooseOverwrite"
+              @delete="deleteTargetExample"
             />
           </div>
         </template>
