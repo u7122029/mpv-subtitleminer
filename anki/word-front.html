@@ -42,3 +42,28 @@
     })
   })()
 </script>
+
+<script>
+  // Bold the word in any example sentence that has no highlight yet (e.g. a sentence
+  // Yomitan sent without <b> around the word): its first occurrence, as the app does.
+  (function () {
+    var expression = document.querySelector('.expression')
+    var word = expression ? expression.textContent.trim() : ''
+    if (!word) return
+    Array.prototype.forEach.call(document.querySelectorAll('.ex-sentence'), function (el) {
+      if (el.querySelector('b, strong')) return
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      var node
+      while ((node = walker.nextNode())) {
+        var at = node.data.indexOf(word)
+        if (at === -1) continue
+        var hit = node.splitText(at)
+        hit.splitText(word.length)
+        var bold = document.createElement('b')
+        hit.parentNode.replaceChild(bold, hit)
+        bold.appendChild(hit)
+        return
+      }
+    })
+  })()
+</script>
