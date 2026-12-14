@@ -2321,10 +2321,11 @@
           successMessage = `Added example #${exampleCount(targetNote) + 1}${label ? ` to “${label}”` : ''}`
         } else {
           if (sentenceField && primaryMsgs.length > 0) {
-            const existing = targetNote.fields[sentenceField]?.value ?? ''
-            fieldUpdates[sentenceField] = preserveHtmlTags(
-              existing,
-              joinCleaned(primaryMsgs, cleanSentence),
+            // Keep Yomitan's bold on the looked-up word, or bold the card's front when the
+            // sentence has none, the same as for further examples.
+            fieldUpdates[sentenceField] = highlightInExample(
+              targetNote,
+              escapeHtml(joinCleaned(primaryMsgs, cleanSentence)),
             )
           }
 
