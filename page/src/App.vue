@@ -1637,6 +1637,47 @@
     selectedSecondary.value = new Set()
   }
 
+  // Escape deselects everything, unless something else uses the key (settings, menus)
+  // or the focus is in a text field.
+  function onSelectionKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented || showSettings.value) return
+    const el = e.target
+    if (el instanceof HTMLElement && el.closest('input, textarea, select, [contenteditable]')) {
+      return
+    }
+    if (selectedMessages.value.size > 0 || selectedSecondary.value.size > 0) clearSelection()
+  }
+  onMounted(() => window.addEventListener('keydown', onSelectionKeydown))
+  onBeforeUnmount(() => window.removeEventListener('keydown', onSelectionKeydown))
+
+  // Lines left out between selected ones in a column. The audio clip runs from the first
+  // selected line to the last, so it includes them, while the card text doesn't.
+  const skippedBetween = (list: SubtitleMessage[], selected: Set<string>): SubtitleMessage[] => {
+    const first = list.findIndex((m) => selected.has(m.uid))
+    if (first === -1) return []
+    let last = first
+    list.forEach((m, i) => {
+      if (selected.has(m.uid)) last = i
+    })
+    return list.slice(first, last + 1).filter((m) => !selected.has(m.uid))
+  }
+  const skippedPrimary = computed(() =>
+    skippedBetween(primaryMessages.value, selectedMessages.value),
+  )
+  const skippedSecondary = computed(() =>
+    skippedBetween(secondaryMessages.value, selectedSecondary.value),
+  )
+  const selectionGapCount = computed(
+    () => skippedPrimary.value.length + skippedSecondary.value.length,
+  )
+  const fillSelectionGaps = () => {
+    const add = (target: Ref<Set<string>>, lines: SubtitleMessage[]) => {
+      if (lines.length > 0) target.value = new Set([...target.value, ...lines.map((m) => m.uid)])
+    }
+    add(selectedMessages, skippedPrimary.value)
+    add(selectedSecondary, skippedSecondary.value)
+  }
+
   const getSelectedMessages = (): SubtitleMessage[] => {
     return primaryMessages.value.filter((m) => selectedMessages.value.has(m.uid))
   }
@@ -2972,6 +3013,18 @@
             >
             <span v-else class="selection-sub">· 0 secondary</span>
           </span>
+          <span
+            v-if="selectionGapCount > 0"
+            class="selection-gap"
+            role="status"
+            :title="`The selected lines aren't next to each other. The audio clip still runs from the first selected line to the last, so it includes the ${selectionGapCount === 1 ? 'line' : 'lines'} in between, but the card's text won't.`"
+          >
+            ⚠ Gap: {{ selectionGapCount }} {{ selectionGapCount === 1 ? 'line' : 'lines' }} in
+            between {{ selectionGapCount === 1 ? "isn't" : "aren't" }} selected
+            <button type="button" class="selection-gap-fix" @click="fillSelectionGaps">
+              Include {{ selectionGapCount === 1 ? 'it' : 'them' }}
+            </button>
+          </span>
           <span v-if="!ankiConfigured" class="target-card error">
             Word mining isn't set up on this page.
             <a href="#" @click.prevent="openSettings('word')">Open Settings</a>
@@ -3050,9 +3103,10 @@
         <button
           class="selection-btn clear-btn"
           :disabled="selectedMessages.size === 0 && selectedSecondary.size === 0"
+          title="Deselect all subtitle lines (Esc)"
           @click="clearSelection"
         >
-          ✕ Clear
+          ✕ Deselect all
         </button>
       </div>
     </div>
@@ -4495,6 +4549,34 @@
     color: #76849a;
     font-weight: 400;
     font-size: 0.9em;
+  }
+
+  .selection-gap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    color: #e0b25c;
+    background: #2a2416;
+    border: 1px solid #5a4a26;
+    border-radius: 6px;
+    padding: 3px 4px 3px 9px;
+    font-size: 0.85em;
+    white-space: nowrap;
+  }
+
+  .selection-gap-fix {
+    background: #3a2f1c;
+    border: 1px solid #6b5730;
+    color: #f0c674;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 0.95em;
+    cursor: pointer;
+  }
+
+  .selection-gap-fix:hover {
+    border-color: #e0b25c;
   }
 
   .thumb-preview-float {
