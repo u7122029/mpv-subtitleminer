@@ -164,8 +164,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # Full history and tags, for the change list.
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Get version
         id: version
@@ -213,6 +216,19 @@ jobs:
             echo "arm_note=Apple Silicon Macs: there's no native build in this release, so the installer uses the Intel build, which runs under Rosetta 2." >> "$GITHUB_OUTPUT"
           fi
 
+      # The commits since the previous release, grouped into features, bug fixes and other
+      # changes by their "feat:"/"fix:"/… prefix.
+      - name: List the changes
+        id: notes
+        env:
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo 'changes<<RELEASE_NOTES_EOF'
+            sh .github/scripts/release-notes.sh "$TAG" "$GITHUB_REPOSITORY"
+            echo 'RELEASE_NOTES_EOF'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
@@ -221,7 +237,9 @@ jobs:
           body: |
             ## mpv-subtitleminer v${{ steps.version.outputs.version }}
 
-            ### Install or update
+            ${{ steps.notes.outputs.changes }}
+
+            ## Install or update
 
             Windows (PowerShell):
             ```powershell
