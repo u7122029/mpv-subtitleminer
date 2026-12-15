@@ -69,8 +69,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: ShellCheck install.sh
-        run: shellcheck install.sh
+      - name: ShellCheck the shell scripts
+        run: shellcheck install.sh .github/scripts/release-notes.sh
 
       - name: Parse install.ps1
         shell: pwsh
