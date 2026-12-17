@@ -1,4 +1,4 @@
-/* Shared styling for the Subminer Word / Subminer Sentence note types. */
+/* Shared styling for the Subminer Word / Subminer Sentence note types, card style v%STYLE_VERSION%. */
 
 .card {
   font-family: 'Noto Sans JP', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', sans-serif;
@@ -200,4 +200,16 @@ hr#answer {
 
 .nightMode hr#answer {
   border-top-color: #3a404a;
+}
+
+/* Bottom of the back: which version of these templates is installed. */
+.style-version {
+  font-size: 11px;
+  color: #a0a6b0;
+  text-align: right;
+  margin-top: 20px;
+}
+
+.nightMode .style-version {
+  color: #5c6370;
 }

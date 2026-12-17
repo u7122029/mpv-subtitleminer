@@ -26,7 +26,9 @@
   import * as anki from './services/ankiConnect'
   import {
     NOTE_TYPE_DOCS,
+    STYLE_VERSION,
     SUBMINER_NOTE_TYPES,
+    getInstalledStyleVersions,
     installSubminerNoteTypes,
   } from './services/noteTypes'
   import {
@@ -397,6 +399,17 @@
     }
   }
 
+  /** Card style version of each installed Subminer note type (null: from before versions). */
+  const installedStyleVersions = ref<Record<string, number | null>>({})
+  async function loadStyleVersions() {
+    const names = SUBMINER_NOTE_TYPES.filter((name) => name in modelsWithFields.value)
+    try {
+      installedStyleVersions.value = await getInstalledStyleVersions(names)
+    } catch {
+      // Only informational; leave the previous values.
+    }
+  }
+
   async function loadModels() {
     if (loadingModels.value) return
 
@@ -407,6 +420,7 @@
       const [models, decks] = await Promise.all([anki.getModelsWithFields(), anki.deckNames()])
       modelsWithFields.value = models
       deckNamesList.value = [...decks].sort()
+      void loadStyleVersions()
 
       // One-time: fill in the extra-examples field for settings saved before it existed.
       const word = settings.value.anki.word
@@ -3229,6 +3243,8 @@
                   :page-version="PAGE_VERSION"
                   :model-names="modelNames"
                   :bundled-note-types="SUBMINER_NOTE_TYPES"
+                  :installed-style-versions="installedStyleVersions"
+                  :bundled-style-version="STYLE_VERSION"
                   :installing-note-types="installingNoteTypes"
                   :check-for-updates="settings.connection.checkForUpdates"
                   :latest-release="latestRelease"
@@ -3323,6 +3339,8 @@
                       :docs-url="NOTE_TYPE_DOCS['Subminer Word'] ?? ''"
                       docs-label="fields and Yomitan setup"
                       :installed="modelNames.includes('Subminer Word')"
+                      :style-version="installedStyleVersions['Subminer Word']"
+                      :bundled-style-version="STYLE_VERSION"
                       :selected="localSettings.word.noteType === 'Subminer Word'"
                       :installing="installingNoteTypes"
                       @install="installNoteTypes"
@@ -3489,6 +3507,8 @@
                     :docs-url="NOTE_TYPE_DOCS['Subminer Sentence'] ?? ''"
                     docs-label="its fields"
                     :installed="modelNames.includes('Subminer Sentence')"
+                    :style-version="installedStyleVersions['Subminer Sentence']"
+                    :bundled-style-version="STYLE_VERSION"
                     :selected="localSettings.sentence.noteType === 'Subminer Sentence'"
                     :installing="installingNoteTypes"
                     @install="installNoteTypes"

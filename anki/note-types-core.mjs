@@ -16,6 +16,27 @@
 // turned into <audio> players, because Anki autoplays every [sound:…] on a side, including
 // ones inside the collapsed example panes on the front. The app writes players there now;
 // this converts examples added before it did.
+//
+// Card style version: "styleVersion" in note-types.json numbers the templates and styling.
+// Bump it whenever a template or style.css changes. The installer replaces %STYLE_VERSION% in
+// the files with it, so the back of each card shows "Card style vN" and the installed
+// version can be read back from Anki (styleVersionIn) to tell whether an update is due.
+
+const STYLE_VERSION_PLACEHOLDER = /%STYLE_VERSION%/g;
+
+/**
+ * The card style version stamped into an installed template, or null when it has none
+ * (installed before versioning, or not a Subminer template).
+ */
+export function styleVersionIn(html) {
+  const match = /data-subminer-style="(\d+)"/.exec(html ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** "v3", or "an unversioned style" for templates from before versioning. */
+function describeStyle(version) {
+  return version === null ? "an unversioned style" : `v${version}`;
+}
 
 /** `[sound:x]` tags → `<audio>` players for `x`, which Anki doesn't autoplay. */
 export function soundToPlayer(html) {
@@ -69,11 +90,18 @@ export async function installNoteTypes({
     log(message);
   };
 
-  const css = await read(definitions.css);
+  const version = definitions.styleVersion;
+  const stamp = (text) =>
+    text.replace(STYLE_VERSION_PLACEHOLDER, String(version));
+
+  const css = stamp(await read(definitions.css));
   const existing = await invoke("modelNames");
 
   for (const nt of definitions.noteTypes) {
-    const template = { Front: await read(nt.front), Back: await read(nt.back) };
+    const template = {
+      Front: stamp(await read(nt.front)),
+      Back: stamp(await read(nt.back)),
+    };
 
     if (existing.includes(nt.name)) {
       // Add fields introduced since the note type was created, before the templates that
@@ -91,9 +119,9 @@ export async function installNoteTypes({
         report(`Added field "${field}" to "${nt.name}"`);
       }
 
-      const [cardName] = Object.keys(
-        await invoke("modelTemplates", { modelName: nt.name }),
-      );
+      const installed = await invoke("modelTemplates", { modelName: nt.name });
+      const [cardName] = Object.keys(installed);
+      const before = cardName ? styleVersionIn(installed[cardName].Back) : null;
       await invoke("updateModelTemplates", {
         model: {
           name: nt.name,
@@ -101,7 +129,11 @@ export async function installNoteTypes({
         },
       });
       await invoke("updateModelStyling", { model: { name: nt.name, css } });
-      report(`Updated templates and styling of "${nt.name}"`);
+      report(
+        before === version
+          ? `Reinstalled card style v${version} of "${nt.name}"`
+          : `Updated "${nt.name}" from ${describeStyle(before)} to card style v${version}`,
+      );
 
       for (const field of nt.playerAudioFields ?? []) {
         const converted = await convertSoundsToPlayers(invoke, nt.name, field);
@@ -119,7 +151,7 @@ export async function installNoteTypes({
         isCloze: false,
         cardTemplates: [{ Name: nt.cardName, ...template }],
       });
-      report(`Created "${nt.name}"`);
+      report(`Created "${nt.name}" (card style v${version})`);
     }
   }
 

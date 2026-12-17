@@ -3,7 +3,11 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { installNoteTypes, soundToPlayer } from "./note-types-core.mjs";
+import {
+  installNoteTypes,
+  soundToPlayer,
+  styleVersionIn,
+} from "./note-types-core.mjs";
 
 const dir = new URL(".", import.meta.url);
 const read = (name) => readFile(new URL(name, dir), "utf8");
@@ -32,6 +36,7 @@ const notes = {
   },
 };
 let searched = "";
+let wordTemplates = null;
 const invoke = async (action, p = {}) => {
   switch (action) {
     case "modelNames":
@@ -42,8 +47,12 @@ const invoke = async (action, p = {}) => {
       models[p.modelName].splice(p.index, 0, p.fieldName);
       return null;
     case "modelTemplates":
-      return { Recognition: {} };
+      // Installed before card styles were versioned.
+      return { Recognition: { Front: "old", Back: "old" } };
     case "updateModelTemplates":
+      wordTemplates = p.model.templates.Recognition;
+      updated.push(`${action}:${p.model.name}`);
+      return null;
     case "updateModelStyling":
       updated.push(`${action}:${p.model.name}`);
       return null;
@@ -98,5 +107,29 @@ assert.ok(made.css.includes("{"), "styling read from style.css");
 assert.ok(made.cardTemplates[0].Front.length > 0, "front template read");
 assert.ok(made.cardTemplates[0].Back.length > 0, "back template read");
 assert.equal(done.length, 4);
+
+// Card style version: stamped into the templates and styling, and readable back.
+const v = definitions.styleVersion;
+assert.ok(Number.isInteger(v) && v > 0, "note-types.json has a styleVersion");
+for (const text of [
+  wordTemplates.Front,
+  wordTemplates.Back,
+  made.css,
+  made.cardTemplates[0].Front,
+  made.cardTemplates[0].Back,
+]) {
+  assert.ok(!text.includes("%STYLE_VERSION%"), "placeholder replaced");
+}
+assert.equal(styleVersionIn(wordTemplates.Back), v);
+assert.equal(styleVersionIn(made.cardTemplates[0].Back), v);
+assert.ok(made.cardTemplates[0].Back.includes(`Card style v${v}<`));
+assert.equal(styleVersionIn("old"), null);
+assert.ok(
+  done.includes(
+    `Updated "Subminer Word" from an unversioned style to card style v${v}`,
+  ),
+  "update reports the version change",
+);
+assert.ok(done.includes(`Created "Subminer Sentence" (card style v${v})`));
 
 console.log(`ok: ${done.join("; ")}`);

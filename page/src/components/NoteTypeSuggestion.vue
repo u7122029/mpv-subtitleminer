@@ -1,17 +1,30 @@
 <script setup lang="ts">
   // One line under a note-type picker pointing at the bundled note type made for that
   // workflow: a link to its docs, and a button to install it or switch to it.
-  defineProps<{
+  import { computed } from 'vue'
+
+  const props = defineProps<{
     name: string
     docsUrl: string
     /** Text of the second docs link, e.g. "fields and Yomitan setup". */
     docsLabel: string
     installed: boolean
+    /** Card style version installed in Anki: null if from before versions, undefined if unknown. */
+    styleVersion?: number | null
+    /** Card style version the page would install. */
+    bundledStyleVersion: number
     selected: boolean
     installing: boolean
   }>()
 
   const emit = defineEmits<{ install: []; use: [] }>()
+
+  const outdated = computed(
+    () =>
+      props.installed &&
+      props.styleVersion !== undefined &&
+      (props.styleVersion === null || props.styleVersion < props.bundledStyleVersion),
+  )
 </script>
 
 <template>
@@ -21,6 +34,23 @@
     <strong>{{ name }}</strong>
     <span class="sep">·</span>
     <a :href="docsUrl" target="_blank" rel="noopener noreferrer">{{ docsLabel }}</a>
+    <template v-if="installed && typeof styleVersion === 'number' && !outdated">
+      <span class="sep">·</span>
+      <span title="Version of the installed card templates and styling">
+        card style v{{ styleVersion }}
+      </span>
+    </template>
+    <template v-if="outdated">
+      <span class="sep">·</span>
+      <button
+        type="button"
+        :disabled="installing"
+        :title="`Installed: ${styleVersion === null ? 'an unversioned style' : `card style v${styleVersion}`}. Updates the card templates and styling.`"
+        @click="emit('install')"
+      >
+        {{ installing ? 'Updating…' : `Update card style to v${bundledStyleVersion}` }}
+      </button>
+    </template>
     <template v-if="!installed">
       <span class="sep">·</span>
       <button
