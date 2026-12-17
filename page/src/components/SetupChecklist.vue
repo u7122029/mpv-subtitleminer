@@ -18,6 +18,10 @@
     /** Note types Anki has; used to tell whether the bundled ones are installed. */
     modelNames: string[]
     bundledNoteTypes: string[]
+    /** Card style version of each installed bundled note type (null: from before versions). */
+    installedStyleVersions: Record<string, number | null>
+    /** Card style version this page would install. */
+    bundledStyleVersion: number
     installingNoteTypes: boolean
     checkForUpdates: boolean
     latestRelease: LatestRelease | null
@@ -54,6 +58,13 @@
 
   const noteTypesMissing = computed(() =>
     props.bundledNoteTypes.filter((name) => !props.modelNames.includes(name)),
+  )
+
+  /** Installed bundled note types whose card style is older than the bundled one. */
+  const noteTypesOutdated = computed(() =>
+    Object.entries(props.installedStyleVersions)
+      .filter(([, version]) => version === null || version < props.bundledStyleVersion)
+      .map(([name, version]) => `${name} ${version === null ? 'unversioned' : `v${version}`}`),
   )
 
   const updateAvailable = computed(
@@ -249,8 +260,25 @@
         state: 'off',
         detail: 'Optional; needs AnkiConnect',
       })
+    } else if (noteTypesMissing.value.length === 0 && noteTypesOutdated.value.length > 0) {
+      list.push({
+        id: 'notetypes',
+        title: 'Subminer note types',
+        state: 'warn',
+        detail: `Card style v${props.bundledStyleVersion} available (installed: ${noteTypesOutdated.value.join(', ')})`,
+        help: 'Update installs the newer card templates and styling; your cards pick them up straight away.',
+      })
     } else if (noteTypesMissing.value.length === 0) {
-      list.push({ id: 'notetypes', title: 'Subminer note types', state: 'ok', detail: 'Installed' })
+      const versions = [...new Set(Object.values(props.installedStyleVersions))]
+      list.push({
+        id: 'notetypes',
+        title: 'Subminer note types',
+        state: 'ok',
+        detail:
+          versions.length === 1 && versions[0] !== null
+            ? `Installed · card style v${versions[0]}`
+            : 'Installed',
+      })
     } else {
       list.push({
         id: 'notetypes',
@@ -326,7 +354,7 @@
             :disabled="installingNoteTypes"
             :title="
               noteTypesMissing.length === 0
-                ? 'Update their card templates and styling to the bundled versions'
+                ? `Update their card templates and styling to card style v${bundledStyleVersion}`
                 : 'Create Subminer Word and Subminer Sentence in Anki'
             "
             @click="emit('installNoteTypes')"

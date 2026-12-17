@@ -11,6 +11,8 @@ export interface NoteTypeDefinition {
 }
 
 export interface NoteTypeDefinitions {
+  /** Card style version, stamped into the templates in place of %STYLE_VERSION%. */
+  styleVersion: number;
   css: string;
   noteTypes: NoteTypeDefinition[];
 }
@@ -21,6 +23,9 @@ export function installNoteTypes(deps: {
   definitions: NoteTypeDefinitions;
   log?: (message: string) => void;
 }): Promise<string[]>;
+
+/** The card style version stamped into an installed template, or null if it has none. */
+export function styleVersionIn(html: string | null | undefined): number | null;
 
 /** `[sound:x]` tags → `<audio>` players for `x`, which Anki doesn't autoplay. */
 export function soundToPlayer(html: string): string;

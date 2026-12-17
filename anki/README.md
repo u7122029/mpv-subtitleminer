@@ -12,6 +12,12 @@ Both use the definitions in `note-types.json` and the logic in `note-types-core.
 
 Re-running the script updates the card templates and styling of existing note types; fields and notes are never touched. Edit `style.css` and the `*-front.html` / `*-back.html` files, then re-run it.
 
+### Card style version
+
+The back of every card shows the installed version of these templates in small print at the bottom ("Card style v1"). When the page comes with a newer version than the one in Anki, the setup checklist and the note-type line under each picker offer **Update card style**. Updating replaces the templates and styling only.
+
+The number is `styleVersion` in `note-types.json`; the installer writes it wherever the files say `%STYLE_VERSION%`. **Bump it whenever you change `style.css` or a template**, so installed cards can be told apart from the new ones.
+
 ## Subminer Word (word mining)
 
 Yomitan creates the card, then **Add to word card** fills in the sentence, translation, audio and screenshot.
