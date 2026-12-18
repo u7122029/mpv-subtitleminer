@@ -1,9 +1,11 @@
 use base64::Engine;
 use log::{debug, info, warn};
 use serde::Deserialize;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::OnceLock;
+use std::time::Duration;
 use std::{env, fs, path::PathBuf};
+use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::event_loop::Subtitle;
@@ -22,14 +24,20 @@ pub fn init_ffmpeg_path(path: &str) {
 
 /// Runs `ffmpeg -version` and returns its version string, or None if ffmpeg can't be run.
 /// Reported to the page so its setup checklist can say whether screenshots/audio will work.
-pub fn probe_ffmpeg_version() -> Option<String> {
-    let out = Command::new(ffmpeg())
-        .arg("-version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+pub async fn probe_ffmpeg_version() -> Option<String> {
+    let out = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new(ffmpeg())
+            .kill_on_drop(true)
+            .arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -131,9 +139,10 @@ impl ImageConfig {
         }
 
         if let Some(size) = &self.size
-            && !size.trim().is_empty() {
-                args.extend(["-vf".into(), format!("scale={}", size)]);
-            }
+            && !size.trim().is_empty()
+        {
+            args.extend(["-vf".into(), format!("scale={}", size)]);
+        }
 
         match self.format.as_str() {
             "jpeg" | "jpg" => {
@@ -231,9 +240,10 @@ impl AudioConfig {
 
         let mut filters = vec!["afade=t=in:d=0.005".to_string()];
         if let Some(f) = &self.filters
-            && !f.trim().is_empty() {
-                filters.push(f.clone());
-            }
+            && !f.trim().is_empty()
+        {
+            filters.push(f.clone());
+        }
         args.extend(["-af".into(), filters.join(",")]);
     }
 }
@@ -340,51 +350,83 @@ impl FfmpegRequest {
         }
     }
 
-    pub fn execute(self) -> Option<String> {
-        info!("[media] Running: {} {}", ffmpeg(), self.args.join(" "));
+    pub async fn execute(self) -> Result<String, &'static str> {
+        self.run(ffmpeg(), Duration::from_secs(180)).await
+    }
 
-        let result = Command::new(ffmpeg())
-            .args(&self.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
-
-        let cleanup = || {
-            let _ = fs::remove_file(&self.output_path);
-        };
-
-        match result {
-            Ok(out) if out.status.success() => match fs::read(&self.output_path) {
-                Ok(data) if !data.is_empty() => {
-                    cleanup();
-                    Some(base64::engine::general_purpose::STANDARD.encode(&data))
-                }
-                _ => {
-                    warn!(
-                        "[media] ffmpeg succeeded but output file is empty or missing: {}",
-                        self.output_path.display()
-                    );
-                    cleanup();
-                    None
-                }
-            },
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let errors: Vec<_> = stderr.lines().rev().take(10).collect();
-                warn!(
-                    "[media] ffmpeg failed ({}): {}",
-                    out.status,
-                    errors.into_iter().rev().collect::<Vec<_>>().join(" | ")
-                );
-                cleanup();
-                None
-            }
-            Err(e) => {
-                warn!("[media] ffmpeg failed to start: {}", e);
-                cleanup();
-                None
-            }
+    async fn run(self, program: &str, limit: Duration) -> Result<String, &'static str> {
+        info!("[media] Running: {} {}", program, self.args.join(" "));
+        let output = tokio::time::timeout(
+            limit,
+            Command::new(program)
+                .args(&self.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| "ffmpeg timed out")?
+        .map_err(|e| {
+            warn!("[media] ffmpeg failed to start: {}", e);
+            "could not run ffmpeg"
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            warn!(
+                "[media] ffmpeg failed ({}): {}",
+                output.status,
+                stderr.lines().last().unwrap_or("")
+            );
+            return Err("ffmpeg failed to encode the clip");
         }
+        let data = tokio::fs::read(&self.output_path)
+            .await
+            .map_err(|_| "missing ffmpeg output")?;
+        if data.is_empty() {
+            return Err("empty ffmpeg output");
+        }
+        tokio::task::spawn_blocking(move || base64::engine::general_purpose::STANDARD.encode(data))
+            .await
+            .map_err(|_| "could not encode media")
+    }
+}
+
+// Also clean up when a client disconnects and its pending jobs are aborted.
+impl Drop for FfmpegRequest {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.output_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "subprocess fixture for timeout test"]
+    fn slow_encoder() {
+        std::thread::sleep(Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn timed_out_encoder_removes_partial_file() {
+        let path = temp_path("partial", "mp3");
+        fs::write(&path, b"partial").unwrap();
+        let job = FfmpegRequest {
+            output_path: path.clone(),
+            args: vec![
+                "--ignored".into(),
+                "--exact".into(),
+                "media::tests::slow_encoder".into(),
+            ],
+        };
+        let program = env::current_exe().unwrap();
+        let result = job
+            .run(program.to_str().unwrap(), Duration::from_millis(150))
+            .await;
+        assert_eq!(result, Err("ffmpeg timed out"));
+        assert!(!path.exists());
     }
 }

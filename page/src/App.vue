@@ -23,6 +23,7 @@
   } from 'vue'
   import { useToast } from './composables/useToast'
   import { useWebSocket } from './composables/useWebSocket'
+  import { useMediaRequests } from './composables/useMediaRequests'
   import * as anki from './services/ankiConnect'
   import {
     NOTE_TYPE_DOCS,
@@ -596,7 +597,9 @@
       localMedia.value.imageAdvanced !== settings.value.media.imageAdvanced ||
       localMedia.value.imageAdvancedArgs !== settings.value.media.imageAdvancedArgs ||
       localMedia.value.audioAdvanced !== settings.value.media.audioAdvanced ||
-      localMedia.value.audioAdvancedArgs !== settings.value.media.audioAdvancedArgs
+      localMedia.value.audioAdvancedArgs !== settings.value.media.audioAdvancedArgs ||
+      localMedia.value.audioAdvancedExtension !== settings.value.media.audioAdvancedExtension ||
+      localMedia.value.imageAdvancedExtension !== settings.value.media.imageAdvancedExtension
 
     if (localMedia.value.imageAdvanced) {
       if (!localMedia.value.imageAdvancedExtension) {
@@ -612,6 +615,7 @@
     settings.value.display = { ...localDisplay.value }
 
     if (mediaSettingsChanged) {
+      mediaRequests.cancel('media settings changed')
       for (const msg of messages.value) {
         msg.audio = undefined
         msg.thumbnail = undefined
@@ -647,7 +651,8 @@
 
   const messages = ref<SubtitleMessage[]>([])
   const mainRef = ref<HTMLElement | null>(null)
-  const loadingMedia = ref<Record<string, boolean>>({})
+  const mediaRequests = useMediaRequests((payload, port) => ws.send(payload, port))
+  const { loadingMedia } = mediaRequests
   // Floating screenshot preview: anchored to the hovered block's screenshot button. Rendered
   // via Teleport so it isn't clipped by the block's overflow. Shows once the thumbnail loads.
   const thumbHover = ref<{ uid: string; top: number; left: number } | null>(null)
@@ -1089,9 +1094,11 @@
   // Wipes the displayed subtitles and the current selection. Does NOT touch the page title -
   // callers that need to retitle (e.g. a media change) do so themselves.
   function clearMessages() {
+    mediaRequests.cancel('subtitles cleared')
     messages.value = []
-    selectedMessages.value = new Set()
-    selectedSecondary.value = new Set()
+    selectedMessages.value.clear()
+    selectedSecondary.value.clear()
+    thumbHover.value = null
     // Note: hiddenFilters is intentionally kept - clearing only wipes the displayed
     // subtitles (and thus the chip list), not the user's style/name selections, which
     // persist so the same styles/names stay hidden when lines stream back in.
@@ -1239,12 +1246,6 @@
     Object.fromEntries(wordPreviewMapped.value.map((m) => [m.field, m.label])),
   )
   const currentAudio = ref<HTMLAudioElement | null>(null)
-  const pendingAudioRange = ref<{
-    startId: number
-    endId: number
-    data: string
-    port: number
-  } | null>(null)
   const selectionBarRef = ref<HTMLElement | null>(null)
   const selectionBarHeight = ref(0)
   let selectionBarObserver: ResizeObserver | null = null
@@ -1407,7 +1408,12 @@
         const msg = parseSubtitleMessage(d, port)
         if (!msg) return
         messages.value.push(msg)
-        if (messages.value.length > 200) messages.value.shift()
+        if (messages.value.length > 200) {
+          const removed = messages.value.shift()!
+          selectedMessages.value.delete(removed.uid)
+          selectedSecondary.value.delete(removed.uid)
+          clearThumbHover(removed.uid)
+        }
         // Follow the newest subtitle (works whether playback advanced or seeked), rather than
         // always jumping to the bottom of the time axis. Not while scrubbing on the ruler: the
         // seeks stream in subtitles, and scrolling would move the ruler under the pointer.
@@ -1415,31 +1421,21 @@
         return
       }
 
-      if (type === 'thumbnail' || type === 'audio') {
-        const media = parseMediaMessage(d)
-        if (!media) return
-
-        const msg = messages.value.find((m) => m.id === media.id && m.sourcePort === port)
-        if (msg) {
-          if (type === 'thumbnail') {
-            msg.thumbnail = media.data
-          } else {
-            msg.audio = media.data
-            playAudio(media.data)
-          }
-        }
-        const key = `${type === 'thumbnail' ? 'thumb' : 'audio'}-${port}-${media.id}`
-        delete loadingMedia.value[key]
+      if (type === 'lagged') {
+        toast.warning(
+          d.truncated
+            ? 'Missed updates. Restoring the last 200 subtitles.'
+            : 'Missed updates. Restoring recent subtitles.',
+        )
         return
       }
-
-      if (type === 'audio_range') {
-        const range = parseAudioRangeMessage(d)
-        if (!range) return
-
-        pendingAudioRange.value = { ...range, port }
-        const key = `audio_range-${port}-${range.startId}-${range.endId}`
-        delete loadingMedia.value[key]
+      if (
+        type === 'thumbnail' ||
+        type === 'audio' ||
+        type === 'audio_range' ||
+        type === 'media_error'
+      ) {
+        mediaRequests.receive(d, port)
       }
     },
     onStatusChange: (status, _port, message) => {
@@ -1457,7 +1453,22 @@
     },
   })
 
-  // ── Play/pause: the topbar button and the space bar toggle mpv's pause ─────────────────
+  watch(
+    ws.connectedPorts,
+    (ports, previous) => {
+      for (const port of previous) {
+        if (!ports.includes(port)) mediaRequests.cancel('disconnected', port)
+      }
+    },
+    { flush: 'sync' },
+  )
+
+  onBeforeUnmount(() => {
+    mediaRequests.cancel('page closed')
+    ws.disconnect()
+  })
+
+  // Play/pause button and keyboard shortcut
   function togglePause() {
     if (playbackPaused.value === null) return
     sendToPort({ request: 'toggle_pause' }, lastPlaybackPort)
@@ -1612,29 +1623,12 @@
     }
   }
 
-  function parseMediaMessage(d: JsonObject): { id: number; data: string } | null {
-    const id = asNumber(d.id)
-    const data = asString(d.data)
-    if (id === null || data === null) return null
-    return { id, data }
-  }
-
-  function parseAudioRangeMessage(
-    d: JsonObject,
-  ): { startId: number; endId: number; data: string } | null {
-    const startId = asNumber(d.start_id)
-    const endId = asNumber(d.end_id)
-    const data = asString(d.data)
-    if (startId === null || endId === null || data === null) return null
-    return { startId, endId, data }
-  }
-
   const isSelected = (uid: string) => selectedMessages.value.has(uid)
   const isSelectedSecondary = (uid: string) => selectedSecondary.value.has(uid)
 
   // Free selection within a column: clicking toggles a block in or out, with no contiguity
   // requirement. Audio still spans the earliest selected start to the latest selected end as
-  // one continuous clip (see getSelectionRange + requestAudioRange), so non-adjacent picks
+  // one continuous clip (see getSelectionRange), so non-adjacent picks
   // include the gap between them rather than concatenating per-block clips.
   const toggleInColumn = (target: Ref<Set<string>>, msg: SubtitleMessage) => {
     const selected = new Set(target.value)
@@ -1724,16 +1718,9 @@
     const selected = getSelectedMessages()
     if (selected.length === 0) return null
 
-    const sorted = selected.sort((a, b) => {
-      const aIdx = primaryMessages.value.findIndex((m) => m.uid === a.uid)
-      const bIdx = primaryMessages.value.findIndex((m) => m.uid === b.uid)
-      return aIdx - bIdx
-    })
-
-    const first = sorted[0]
-    const last = sorted[sorted.length - 1]
-    if (!first || !last) return null
-
+    const first = selected[0]
+    if (!first) return null
+    const last = selected.reduce((a, b) => (a.sub_end > b.sub_end ? a : b))
     return { first, last }
   }
 
@@ -1752,7 +1739,7 @@
 
   const selectionAudioLoading = computed(() => {
     const key = selectionAudioKey.value
-    return key ? !!loadingMedia.value[key] : false
+    return key ? !!loadingMedia[key] : false
   })
 
   const hasSelection = computed(
@@ -2020,16 +2007,9 @@
   }
 
   const requestThumbnail = (msg: SubtitleMessage) => {
-    if (ws.status.value !== 'connected' || msg.thumbnail) return
-    const key = `thumb-${msg.uid}`
-    if (loadingMedia.value[key]) return
-    const params = getImageParams()
-    const payload = { request: 'thumbnail', id: msg.id, ...params }
-    if (!sendToPort(payload, msg.sourcePort)) {
-      toast.error(`Not connected to port ${msg.sourcePort}`)
-      return
+    if (!loadingMedia[`thumb-${msg.uid}`]) {
+      void requestMediaFromServer(msg, 'thumbnail').catch((err: Error) => toast.error(err.message))
     }
-    loadingMedia.value[key] = true
   }
 
   // Click the screenshot button to request it; hovering shows a floating preview once loaded.
@@ -2063,42 +2043,26 @@
     }
   })
 
-  const requestAudio = (msg: SubtitleMessage) => {
-    if (ws.status.value !== 'connected') return
-    if (msg.audio) {
-      playAudio(msg.audio)
-      return
+  let previewSequence = 0
+  async function requestAudio(first: SubtitleMessage, last?: SubtitleMessage) {
+    const sequence = ++previewSequence
+    try {
+      const data = await requestMediaFromServer(first, 'audio', last)
+      if (sequence === previewSequence) playAudio(data)
+    } catch (err) {
+      if (sequence === previewSequence)
+        toast.error(err instanceof Error ? err.message : 'Audio preview failed')
     }
-    const key = `audio-${msg.uid}`
-    if (loadingMedia.value[key]) return
-    const payload: Record<string, JsonValue> = {
-      request: 'audio',
-      id: msg.id,
-      ...getAudioParams(),
-    }
-    if (!sendToPort(payload, msg.sourcePort)) {
-      toast.error(`Not connected to port ${msg.sourcePort}`)
-      return
-    }
-    loadingMedia.value[key] = true
   }
 
-  const requestSelectionAudioRange = async () => {
+  const requestSelectionAudioRange = () => {
     const range = selectionRange.value
     if (!range) return
-
-    const selectedMsgs = getSelectedMessages()
-    const selectionPort = range.first.sourcePort
-    const allSamePort = selectedMsgs.every((msg) => msg.sourcePort === selectionPort)
-    if (!allSamePort) {
+    if (getSelectedMessages().some((m) => m.sourcePort !== range.first.sourcePort)) {
       toast.error('Selected subtitles must come from the same connection for audio.')
       return
     }
-
-    const audioData = await requestAudioRange(range.first.id, range.last.id, selectionPort)
-    if (audioData) {
-      playAudio(audioData)
-    }
+    void requestAudio(range.first, range.last)
   }
 
   const playAudio = (audioBase64: string) => {
@@ -2160,48 +2124,34 @@
     const fields: Record<string, string> = {}
     if (!first || !last) return fields
 
-    // Audio and image touch separate requests and separate field keys, so
-    // they can be fetched and stored concurrently.
-    const audioTask = async () => {
-      if (!audioField) return
-      if (primaryMsgs.length > 1) {
-        const selectionPort = first.sourcePort
-        const allSamePort = primaryMsgs.every((msg) => msg.sourcePort === selectionPort)
-        if (!allSamePort) {
-          throw new Error('Selected subtitles must come from the same connection for audio.')
-        }
-      }
-      const audioData =
-        primaryMsgs.length > 1
-          ? await requestAudioRange(first.id, last.id, first.sourcePort)
-          : first.audio || (await requestMediaFromServer(first, 'audio'))
-
-      if (audioData) {
-        const filename = generateMediaFilename(mediaId, 'audio')
-        await anki.storeMediaFile(filename, audioData)
-        fields[audioField] = `[sound:${filename}]`
-      }
+    if (primaryMsgs.some((m) => m.sourcePort !== first.sourcePort)) {
+      throw new Error('Select subtitles from the same connection.')
     }
-
-    const imageTask = async () => {
-      if (!imageField) return
-      let imageData = primaryMsgs.length === 1 ? first.thumbnail : undefined
-
-      if (!imageData) {
-        imageData = await requestMediaFromServer(
-          first,
-          'thumbnail',
-          primaryMsgs.length > 1 ? last.id : undefined,
+    const end = primaryMsgs.length > 1 ? last : undefined
+    // Both encodes must succeed before uploading anything or changing the note.
+    const [audio, image] = await Promise.all([
+      audioField ? requestMediaFromServer(first, 'audio', end) : undefined,
+      imageField ? requestMediaFromServer(first, 'thumbnail', end) : undefined,
+    ])
+    const store = async (type: 'audio' | 'image', data: string) => {
+      const filename = generateMediaFilename(mediaId, type)
+      try {
+        const stored = await anki.storeMediaFile(filename, data)
+        if (!stored) throw new Error('Anki returned no filename')
+        return stored
+      } catch (err) {
+        throw new Error(
+          `${type === 'audio' ? 'Audio' : 'Screenshot'} upload failed: ${String(err)}`,
+          { cause: err },
         )
       }
-      if (imageData) {
-        const filename = generateMediaFilename(mediaId, 'image')
-        await anki.storeMediaFile(filename, imageData)
-        fields[imageField] = `<img src="${filename}">`
-      }
     }
-
-    await Promise.all([audioTask(), imageTask()])
+    const [sound, picture] = await Promise.all([
+      audio && store('audio', audio),
+      image && store('image', image),
+    ])
+    if (sound) fields[audioField] = `[sound:${sound}]`
+    if (picture) fields[imageField] = `<img src="${picture}">`
     return fields
   }
 
@@ -2511,145 +2461,30 @@
     )
   }
 
-  const requestMediaFromServer = (
+  async function requestMediaFromServer(
     msg: SubtitleMessage,
     type: 'audio' | 'thumbnail',
-    endId?: number,
-  ): Promise<string | undefined> => {
-    return new Promise((resolve) => {
-      if (ws.status.value !== 'connected') {
-        resolve(undefined)
-        return
-      }
-
-      const key = `${type === 'thumbnail' ? 'thumb' : 'audio'}-${msg.uid}${endId ? `-${endId}` : ''}`
-      if (loadingMedia.value[key]) {
-        const checkInterval = setInterval(() => {
-          if (type === 'thumbnail' && msg.thumbnail) {
-            clearInterval(checkInterval)
-            resolve(msg.thumbnail)
-          } else if (type === 'audio' && msg.audio) {
-            clearInterval(checkInterval)
-            resolve(msg.audio)
-          } else if (!loadingMedia.value[key]) {
-            clearInterval(checkInterval)
-            resolve(undefined)
-          }
-        }, 100)
-
-        setTimeout(() => {
-          clearInterval(checkInterval)
-          resolve(type === 'thumbnail' ? msg.thumbnail : msg.audio)
-        }, 10000)
-        return
-      }
-
-      loadingMedia.value[key] = true
-      const payload: Record<string, JsonValue> = {
-        request: type,
-        id: msg.id,
-        ...(endId ? { end_id: endId } : {}),
-        ...(type === 'thumbnail' ? getImageParams() : getAudioParams()),
-      }
-
-      if (!sendToPort(payload, msg.sourcePort)) {
-        delete loadingMedia.value[key]
-        resolve(undefined)
-        return
-      }
-
-      const checkInterval = setInterval(() => {
-        if (type === 'thumbnail' && msg.thumbnail) {
-          clearInterval(checkInterval)
-          resolve(msg.thumbnail)
-        } else if (type === 'audio' && msg.audio) {
-          clearInterval(checkInterval)
-          resolve(msg.audio)
-        }
-      }, 100)
-
-      setTimeout(() => {
-        clearInterval(checkInterval)
-        delete loadingMedia.value[key]
-        resolve(type === 'thumbnail' ? msg.thumbnail : msg.audio)
-      }, 10000)
-    })
-  }
-
-  const requestAudioRange = (
-    startId: number,
-    endId: number,
-    port: number,
-  ): Promise<string | undefined> => {
-    return new Promise((resolve) => {
-      if (ws.status.value !== 'connected') {
-        resolve(undefined)
-        return
-      }
-
-      const key = `audio_range-${port}-${startId}-${endId}`
-      if (loadingMedia.value[key]) {
-        const checkInterval = setInterval(() => {
-          const result = pendingAudioRange.value
-          if (
-            result &&
-            result.startId === startId &&
-            result.endId === endId &&
-            result.port === port
-          ) {
-            clearInterval(checkInterval)
-            pendingAudioRange.value = null
-            resolve(result.data)
-          } else if (!loadingMedia.value[key]) {
-            clearInterval(checkInterval)
-            resolve(undefined)
-          }
-        }, 100)
-
-        setTimeout(() => {
-          clearInterval(checkInterval)
-          resolve(undefined)
-        }, 15000)
-        return
-      }
-
-      loadingMedia.value[key] = true
-      if (
-        !sendToPort(
-          {
-            request: 'audio_range',
-            start_id: startId,
-            end_id: endId,
-            ...getAudioParams(),
-          },
-          port,
-        )
-      ) {
-        delete loadingMedia.value[key]
-        resolve(undefined)
-        return
-      }
-
-      const checkInterval = setInterval(() => {
-        const result = pendingAudioRange.value
-        if (
-          result &&
-          result.startId === startId &&
-          result.endId === endId &&
-          result.port === port
-        ) {
-          clearInterval(checkInterval)
-          pendingAudioRange.value = null
-          resolve(result.data)
-        }
-      }, 100)
-
-      setTimeout(() => {
-        clearInterval(checkInterval)
-        delete loadingMedia.value[key]
-        resolve(undefined)
-      }, 15000)
-    })
+    end?: SubtitleMessage,
+  ): Promise<string> {
+    if (!end && msg[type]) return msg[type]
+    const params = type === 'thumbnail' ? getImageParams() : getAudioParams()
+    const kind = type === 'audio' && end ? 'audio_range' : type
+    const prefix = kind === 'thumbnail' ? 'thumb' : kind
+    const key = `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}`
+    const data = await mediaRequests.request(
+      key,
+      msg.sourcePort,
+      {
+        request: kind,
+        ...(kind === 'audio_range' ? { start_id: msg.id } : { id: msg.id }),
+        ...(end ? { end_id: end.id } : {}),
+        ...params,
+      },
+      (end ?? msg).sub_end - msg.sub_start,
+      'image_config' in params && params.image_config.is_animated,
+    )
+    if (!end) msg[type] = data
+    return data
   }
 </script>
 

@@ -44,10 +44,7 @@ async fn main() {
     media::init_ffmpeg_path(&args.ffmpeg_path);
     log::info!("Using ffmpeg: {}", args.ffmpeg_path);
 
-    let ffmpeg_version = tokio::task::spawn_blocking(media::probe_ffmpeg_version)
-        .await
-        .ok()
-        .flatten();
+    let ffmpeg_version = media::probe_ffmpeg_version().await;
     match &ffmpeg_version {
         Some(v) => log::info!("ffmpeg version {}", v),
         None => log::warn!("ffmpeg could not be run; screenshots and audio won't work"),
