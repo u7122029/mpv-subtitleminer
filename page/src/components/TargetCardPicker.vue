@@ -1,8 +1,9 @@
 <script setup lang="ts">
-  import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+  import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
   import * as anki from '../services/ankiConnect'
   import type { PickedCard } from '../types/anki'
   import { formatAge } from '../utils/time'
+  import { useTargetSearch } from '../composables/useTargetSearch'
 
   const props = defineProps<{
     noteType: string
@@ -27,11 +28,12 @@
 
   const open = ref(false)
   const query = ref('')
-  const results = ref<anki.NoteInfo[]>([])
-  const loading = ref(false)
-  const error = ref<string | null>(null)
-  // 0 = "Newest card" row, 1..n = results.
-  const highlighted = ref(0)
+  const { results, loading, error, highlighted } = useTargetSearch(
+    open,
+    query,
+    props,
+    anki.searchNotes,
+  )
   const rootRef = ref<HTMLElement | null>(null)
   const inputRef = ref<HTMLInputElement | null>(null)
   const listRef = ref<HTMLElement | null>(null)
@@ -58,61 +60,32 @@
 
   const ageOf = (note: anki.NoteInfo) => formatAge((Date.now() - note.noteId) / 60000)
 
-  // Ignore responses from searches superseded by newer keystrokes.
-  let searchSeq = 0
-  async function runSearch() {
-    const seq = ++searchSeq
-    loading.value = true
-    error.value = null
-    try {
-      const notes = await anki.searchNotes(props.noteType, props.deck, query.value)
-      if (seq !== searchSeq) return
-      results.value = notes
-      highlighted.value = Math.min(highlighted.value, notes.length)
-    } catch (err) {
-      if (seq !== searchSeq) return
-      results.value = []
-      error.value = err instanceof Error ? err.message : 'Search failed'
-    } finally {
-      if (seq === searchSeq) loading.value = false
-    }
-  }
-
-  let debounce: ReturnType<typeof setTimeout> | undefined
-  watch(query, () => {
-    highlighted.value = query.value ? 1 : 0
-    clearTimeout(debounce)
-    debounce = setTimeout(() => void runSearch(), 250)
-  })
-
   function onDocumentPointerDown(e: PointerEvent) {
     if (rootRef.value && !rootRef.value.contains(e.target as Node)) close()
   }
 
   async function openPicker() {
-    open.value = true
     query.value = ''
-    highlighted.value = 0
+    open.value = true
     document.addEventListener('pointerdown', onDocumentPointerDown)
-    void runSearch()
     await nextTick()
     inputRef.value?.focus()
   }
 
   function close() {
     open.value = false
-    clearTimeout(debounce)
     document.removeEventListener('pointerdown', onDocumentPointerDown)
   }
 
   onBeforeUnmount(close)
 
-  function choose(index: number) {
+  function choose(index: number, renderedId?: number) {
+    if (!open.value) return
     if (index === 0) {
       emit('update:modelValue', null)
     } else {
       const note = results.value[index - 1]
-      if (!note) return
+      if (loading.value || !note || (renderedId !== undefined && renderedId !== note.noteId)) return
       emit('update:modelValue', { noteId: note.noteId, label: frontOf(note) })
     }
     close()
@@ -128,6 +101,7 @@
       highlighted.value = (highlighted.value - 1 + count) % count
     } else if (e.key === 'Enter') {
       e.preventDefault()
+      if (e.isComposing || loading.value || (query.value && !results.value.length)) return
       choose(highlighted.value)
       return
     } else if (e.key === 'Escape') {
@@ -225,7 +199,7 @@
           :class="{ hl: highlighted === i + 1, chosen: modelValue?.noteId === note.noteId }"
           :aria-selected="modelValue?.noteId === note.noteId"
           @mouseenter="highlighted = i + 1"
-          @click="choose(i + 1)"
+          @click="choose(i + 1, note.noteId)"
         >
           <span class="picker-row">
             <span class="picker-front">{{ frontOf(note) }}</span>

@@ -65,6 +65,8 @@ Open ⚙ **Settings → Connection**. Every line of the **Setup checklist** shou
 
 On the **Subminer note types** line, press **Install** to add the ready-made note types to Anki. This is optional, but it's the quickest way to start (any note type works).
 
+Before confirming an update, review the templates, shared styling, missing fields and existing notes affected by [audio conversion](anki/README.md).
+
 #### 3. Choose how you mine
 
 |                  | Word mining                                                                              | Sentence mining                                     |
@@ -186,6 +188,7 @@ The original project's releases are on [its Releases page](https://github.com/fr
 - Pick which card to add to with a searchable card picker, not just the newest card.
 - Each card in the picker has a button that opens it in Anki's browser, with its fields shown in the editor, and brings Anki to the front.
 - Add the selection as another example on a card that already has a sentence, or view the card's examples and overwrite or delete any of them.
+- If your note type stores several examples in the same fields, keep each translation, sound and picture on the corresponding sentence line. Leave a blank line for any missing value. When the counts disagree, **Open in Anki** lets you correct the note before editing it here.
 - Secondary lines that line up with your selected primary lines are included automatically.
 - Ready-made note types for both workflows, with an installer, in [`anki/`](anki/README.md).
 - Settings → Word mining and Sentence mining link to the docs for the matching ready-made note type, and can install it into Anki (through AnkiConnect, nothing to download) or switch to it.

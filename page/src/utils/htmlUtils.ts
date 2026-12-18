@@ -8,30 +8,29 @@ export function preserveHtmlTags(original: string, updated: string): string {
     return updated
   }
 
-  // Extract all tagged segments from the original
-  const taggedSegments = extractTaggedSegments(original)
-
-  if (taggedSegments.length === 0) {
-    return updated.trim()
-  }
-
-  let result = updated.trim()
-
-  // For each tagged segment, find and re-wrap in the new text
-  for (const segment of taggedSegments) {
-    const searchText = segment.innerText.trim()
-    if (!searchText) continue
-
-    // Try to find the exact text in the result
-    const position = result.indexOf(searchText)
-    if (position !== -1) {
-      // Reconstruct with the original tag
-      const before = result.substring(0, position)
-      const after = result.substring(position + searchText.length)
-      result = `${before}${segment.openTag}${searchText}${segment.closeTag}${after}`
+  const text = updated.trim()
+  const spans: { start: number; end: number; segment: TaggedSegment }[] = []
+  // Search only the input text. Injecting tags during matching would make both
+  // earlier highlights and their attributes available to subsequent matches.
+  for (const segment of extractTaggedSegments(original)) {
+    const word = segment.innerText.trim()
+    if (!word) continue
+    for (let start = text.indexOf(word); start !== -1; start = text.indexOf(word, start + 1)) {
+      const end = start + word.length
+      if (spans.some((s) => s.start < end && s.end > start)) continue
+      spans.push({ start, end, segment })
+      break
     }
   }
-
+  let result = text
+  for (const { start, end, segment } of spans.sort((a, b) => b.start - a.start)) {
+    result =
+      result.slice(0, start) +
+      segment.openTag +
+      text.slice(start, end) +
+      segment.closeTag +
+      result.slice(end)
+  }
   return result
 }
 

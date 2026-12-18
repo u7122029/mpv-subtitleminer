@@ -10,11 +10,15 @@ node anki/install-note-types.mjs
 
 Both use the definitions in `note-types.json` and the logic in `note-types-core.mjs`.
 
-Re-running the script updates the card templates and styling of existing note types; fields and notes are never touched. Edit `style.css` and the `*-front.html` / `*-back.html` files, then re-run it.
+Before writing, both installers show which note types they will create or update, the template they will replace, any missing fields they will add and how many existing notes need audio conversion. Cancel to leave Anki unchanged.
+
+Updating replaces the chosen card template and the CSS shared by all templates of that note type. The installer looks for the configured name first, then a single renamed template bearing the Subminer version marker. If it cannot identify the template, choose its number or cancel.
+
+For older **Subminer Word** notes, the installer converts `[sound:…]` tags in `MoreExamples` into audio players so hidden examples do not autoplay. It re-reads each affected note before editing. If conversion stops, the error reports how many writes Anki confirmed. Earlier changes remain in place. Check the collection before retrying. The next run only converts remaining sound tags.
 
 ### Card style version
 
-The back of every card shows the installed version of these templates in small print at the bottom ("Card style v1"). When the page comes with a newer version than the one in Anki, the setup checklist and the note-type line under each picker offer **Update card style**. Updating replaces the templates and styling only.
+The back of each card shows its template version in small print. The setup checklist and note-type pickers compare this version with the one in Anki’s shared CSS. If the two disagree, **Repair style** runs the installer again. Review the proposed changes before confirming, especially if you customised the template or styling.
 
 The number is `styleVersion` in `note-types.json`; the installer writes it wherever the files say `%STYLE_VERSION%`. **Bump it whenever you change `style.css` or a template**, so installed cards can be told apart from the new ones.
 

@@ -6,6 +6,8 @@
 // Usage (Anki must be running with AnkiConnect):  node anki/install-note-types.mjs
 // The web page can do the same from Settings → Connection (Setup checklist).
 
+import { createInterface } from 'node:readline/promises'
+import { stdin, stdout } from 'node:process'
 import { readFile } from 'node:fs/promises'
 import { installNoteTypes } from './note-types-core.mjs'
 
@@ -25,4 +27,14 @@ async function invoke(action, params = {}) {
 }
 
 const definitions = JSON.parse(await read('note-types.json'))
-await installNoteTypes({ invoke, read, definitions, log: console.log })
+const prompts = createInterface({input:stdin,output:stdout})
+try {
+  const changes = await installNoteTypes({
+    invoke, read, definitions, log: console.log,
+    choose: message => prompts.question(message+'\n> '),
+    confirm: async message => /^y(es)?$/i.test((await prompts.question(message+'\nProceed? [y/N] ')).trim()),
+  })
+  if (!changes.length) console.log('Cancelled. No changes made.')
+} finally {
+  prompts.close()
+}

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   installNoteTypes,
+  installedStyle,
+  templateName,
   soundToPlayer,
   styleVersionIn,
 } from "./note-types-core.mjs";
@@ -18,9 +20,9 @@ const sentence = definitions.noteTypes.find(
 );
 assert.ok(word && sentence, "note-types.json defines both note types");
 
-// Fake Anki: "Subminer Word" exists but predates MoreExamples; "Subminer Sentence" doesn't.
+// Word predates the Notes field. Sentence is not installed yet.
 const models = {
-  "Subminer Word": word.fields.filter((f) => f !== "MoreExamples"),
+  "Subminer Word": word.fields.filter((f) => f !== "Notes"),
 };
 const created = {};
 const updated = [];
@@ -47,9 +49,12 @@ const invoke = async (action, p = {}) => {
       models[p.modelName].splice(p.index, 0, p.fieldName);
       return null;
     case "modelTemplates":
-      // Installed before card styles were versioned.
-      return { Recognition: { Front: "old", Back: "old" } };
+      return {
+        Reverse: { Back: "custom" },
+        Recognition: { Front: "old", Back: "old" },
+      };
     case "updateModelTemplates":
+      assert.deepEqual(Object.keys(p.model.templates), ["Recognition"]);
       wordTemplates = p.model.templates.Recognition;
       updated.push(`${action}:${p.model.name}`);
       return null;
@@ -81,7 +86,21 @@ const invoke = async (action, p = {}) => {
   throw new Error(`unexpected action ${action}`);
 };
 
-const done = await installNoteTypes({ invoke, read, definitions });
+const deps = {
+  invoke,
+  read,
+  definitions,
+  choose: () => assert.fail("unnecessary prompt"),
+  confirm: (message) => {
+    assert.match(message, /Add fields .*Notes/);
+    assert.match(message, /MoreExamples on 1 existing note/);
+    assert.equal(updated.length, 0);
+    return true;
+  },
+};
+assert.deepEqual(await installNoteTypes({ ...deps, confirm: () => false }), []);
+assert.equal(models[word.name].includes("Notes"), false);
+const done = await installNoteTypes(deps);
 
 assert.deepEqual(
   models["Subminer Word"],
@@ -132,4 +151,96 @@ assert.ok(
 );
 assert.ok(done.includes(`Created "Subminer Sentence" (card style v${v})`));
 
-console.log(`ok: ${done.join("; ")}`);
+const custom = { Back: "custom" };
+const marked = { Back: '<div data-subminer-style="1">' };
+for (const templates of [
+  { Recognition: custom, Reverse: marked },
+  { Reverse: marked, Recognition: custom },
+])
+  assert.equal(templateName(templates, "Recognition"), "Recognition");
+assert.equal(
+  templateName({ Reverse: custom, Renamed: marked }, "Recognition"),
+  "Renamed",
+);
+assert.equal(templateName({ A: marked, B: marked }, "Recognition"), null);
+assert.equal(
+  installedStyle({ Renamed: wordTemplates }, "Recognition", made.css),
+  v,
+);
+assert.equal(
+  installedStyle({ Renamed: wordTemplates }, "Recognition", "old"),
+  "partial",
+);
+assert.equal(
+  installedStyle(
+    { Renamed: wordTemplates },
+    "Recognition",
+    "/* card style v999 */",
+  ),
+  "partial",
+);
+assert.equal(
+  installedStyle({ Other: custom }, "Recognition", made.css),
+  "ambiguous",
+);
+
+const single = {
+  ...deps,
+  definitions: { ...definitions, noteTypes: [word] },
+  confirm: () => true,
+};
+let templates = { A: custom, B: custom },
+  css = "old",
+  failCss = true;
+const fake = async (action, p) => {
+  if (action === "modelTemplates") return templates;
+  if (action === "updateModelTemplates") {
+    assert.deepEqual(Object.keys(p.model.templates), ["B"]);
+    Object.assign(templates, p.model.templates);
+    return;
+  }
+  if (action === "updateModelStyling") {
+    if (failCss) throw new Error("CSS failed");
+    css = p.model.css;
+    return;
+  }
+  return invoke(action, p);
+};
+assert.deepEqual(
+  await installNoteTypes({ ...single, invoke: fake, choose: () => null }),
+  [],
+);
+await assert.rejects(
+  installNoteTypes({ ...single, invoke: fake, choose: () => "2" }),
+  /repair/,
+);
+assert.equal(installedStyle(templates, word.cardName, css), "partial");
+assert.equal(templates.A, custom);
+failCss = false;
+await installNoteTypes({ ...single, invoke: fake });
+assert.equal(installedStyle(templates, word.cardName, css), v);
+
+notes[1].MoreExamples = "[sound:a.mp3]";
+notes[2].MoreExamples = "[sound:b.mp3]";
+const interrupt = async (action, p) => {
+  if (action === "updateNoteFields" && p.note.id === 2)
+    throw new Error("offline");
+  return invoke(action, p);
+};
+await assert.rejects(
+  installNoteTypes({
+    ...single,
+    invoke: interrupt,
+    confirm: (message) => {
+      assert.match(message, /MoreExamples on 2 existing note/);
+      notes[1].MoreExamples += " edited";
+      return true;
+    },
+  }),
+  /1 of 2 updates confirmed/,
+);
+assert.match(notes[1].MoreExamples, /<\/audio> edited/);
+assert.equal(notes[2].MoreExamples, "[sound:b.mp3]");
+console.log(
+  `ok: ${done.join("; ")}. Template selection, style repair, consent and migration failures passed.`,
+);

@@ -27,6 +27,7 @@
   import * as anki from './services/ankiConnect'
   import {
     NOTE_TYPE_DOCS,
+    type InstalledStyle,
     STYLE_VERSION,
     SUBMINER_NOTE_TYPES,
     getInstalledStyleVersions,
@@ -48,7 +49,13 @@
     WordCardSettings,
   } from './types/settings'
   import { preserveHtmlTags } from './utils/htmlUtils'
-  import { deleteExample, exampleBlock, overwriteExample, readExamples } from './utils/cardExamples'
+  import {
+    deleteExample,
+    alignmentIssue,
+    appendExample,
+    overwriteExample,
+    readExamples,
+  } from './utils/cardExamples'
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
   import { formatAge, formatTimestamp } from './utils/time'
 
@@ -412,30 +419,26 @@
 
   const installingNoteTypes = ref(false)
   async function installNoteTypes() {
-    if (installingNoteTypes.value) return
+    if (writing.value) return
     installingNoteTypes.value = true
     try {
       const done = await installSubminerNoteTypes()
-      toast.success(done.length ? done.join('. ') : 'Note types are up to date')
-      await loadModels()
+      if (done.length) toast.success(done.join('. '))
+      else toast.info('Installation cancelled. No changes made.')
     } catch (err) {
       toast.error(
         `Couldn't install the note types: ${err instanceof Error ? err.message : String(err)}`,
       )
     } finally {
+      await loadModels()
       installingNoteTypes.value = false
     }
   }
 
-  /** Card style version of each installed Subminer note type (null: from before versions). */
-  const installedStyleVersions = ref<Record<string, number | null>>({})
+  const installedStyleVersions = ref<Record<string, InstalledStyle>>({})
   async function loadStyleVersions() {
     const names = SUBMINER_NOTE_TYPES.filter((name) => name in modelsWithFields.value)
-    try {
-      installedStyleVersions.value = await getInstalledStyleVersions(names)
-    } catch {
-      // Only informational; leave the previous values.
-    }
+    installedStyleVersions.value = await getInstalledStyleVersions(names)
   }
 
   async function loadModels() {
@@ -448,7 +451,7 @@
       const [models, decks] = await Promise.all([anki.getModelsWithFields(), anki.deckNames()])
       modelsWithFields.value = models
       deckNamesList.value = [...decks].sort()
-      void loadStyleVersions()
+      await loadStyleVersions()
 
       // One-time: fill in the extra-examples field for settings saved before it existed.
       const word = settings.value.anki.word
@@ -1881,6 +1884,11 @@
     readExamples(noteFieldGetter(note), settings.value.anki.word)
   const exampleCount = (note: anki.NoteInfo) => noteExamples(note).length
 
+  const alignmentWarning = (note: anki.NoteInfo) =>
+    alignmentIssue(noteFieldGetter(note), settings.value.anki.word)
+  const targetWarning = computed(() =>
+    effectiveTargetNote.value ? alignmentWarning(effectiveTargetNote.value) : '',
+  )
   const targetExamples = computed(() =>
     effectiveTargetNote.value ? noteExamples(effectiveTargetNote.value) : [],
   )
@@ -1906,7 +1914,9 @@
 
   // Delete one example from the target card (from the Examples menu).
   const deletingExample = ref<number | null>(null)
-  const writing = computed(() => sendingToAnki.value || deletingExample.value !== null)
+  const writing = computed(
+    () => installingNoteTypes.value || sendingToAnki.value || deletingExample.value !== null,
+  )
   let selectionGeneration = 0
   watch(
     [activePort, selectedMessages, selectedSecondary],
@@ -1960,7 +1970,7 @@
     }
   }
   const defaultExampleMode = (note: anki.NoteInfo | null): ExampleMode =>
-    note && isAlreadyMined(note) ? 'append' : 'fill'
+    note && (isAlreadyMined(note) || exampleCount(note) > 1) ? 'append' : 'fill'
   const exampleMode = computed<ExampleMode>(
     () => exampleModeOverride.value ?? defaultExampleMode(effectiveTargetNote.value),
   )
@@ -2315,36 +2325,12 @@
     audio: string,
     image: string,
   ): Record<string, string> {
-    const { sentenceField, secondaryField, audioField, imageField, extraExamplesField } =
-      settings.value.anki.word
-    const sentenceHtml = sentence ? highlightInExample(note, escapeHtml(sentence)) : ''
-    const translationHtml = translation ? escapeHtml(translation) : ''
-    const existing = (field: string) => note.fields[field]?.value ?? ''
-    const updates: Record<string, string> = {}
-
-    if (extraExamplesField) {
-      // One self-contained block per example: sentence, translation, audio, screenshot.
-      const block = exampleBlock({
-        sentence: sentenceHtml,
-        translation: translationHtml,
-        audio,
-        image,
-      })
-      if (block) updates[extraExamplesField] = existing(extraExamplesField) + block
-      return updates
-    }
-
-    // No extra-examples field: append to each field on a new line.
-    const append = (field: string, value: string, separator: string) => {
-      if (!field || !value) return
-      const current = existing(field)
-      updates[field] = fieldHasContent(note, field) ? current + separator + value : value
-    }
-    append(sentenceField, sentenceHtml, '<br>')
-    append(secondaryField, translationHtml, '<br>')
-    append(audioField, audio, ' ')
-    append(imageField, image, '<br>')
-    return updates
+    return appendExample(noteFieldGetter(note), settings.value.anki.word, {
+      sentence: sentence ? highlightInExample(note, escapeHtml(sentence)) : '',
+      translation: escapeHtml(translation),
+      audio,
+      image,
+    })
   }
 
   const sendSelectionToAnki = async () => {
@@ -2360,6 +2346,7 @@
         const shown = effectiveTargetNote.value
         if (!shown || (picked && picked.noteId !== shown.noteId))
           throw new Error('Wait for the target card to load.')
+        if (alignmentWarning(shown)) throw new Error(alignmentWarning(shown))
         const checkSettings = guardSettings()
         const mode = exampleMode.value
         const index = overwriteIndex.value
@@ -2395,6 +2382,7 @@
         checkSettings()
         if (!targetNote || targetNote.modelName !== shown.modelName)
           throw new Error('Target card removed or changed in Anki.')
+        if (alignmentWarning(targetNote)) throw new Error(alignmentWarning(targetNote))
         if (mode === 'overwrite') {
           const examples = noteExamples(targetNote)
           const old = index === null ? undefined : examples[index]
@@ -2461,6 +2449,18 @@
         }
 
         if (Object.keys(fieldUpdates).length === 0) return null
+
+        if (
+          mode === 'fill' &&
+          alignmentIssue(
+            (field) => fieldUpdates[field] ?? noteFieldGetter(targetNote)(field),
+            settings.value.anki.word,
+          )
+        ) {
+          throw new Error(
+            'Filling would misalign existing examples. Choose an example to overwrite instead.',
+          )
+        }
 
         if (
           mode === 'fill' &&
@@ -3057,8 +3057,14 @@
             :auto-note-id="targetCardPreview ? targetCardNoteId : null"
             :open-in-anki="showNoteInAnki"
           />
+          <div v-if="effectiveTargetNote && targetWarning" class="selection-hint" role="alert">
+            {{ targetWarning }}
+            <button class="btn" type="button" @click="browseFromToast(effectiveTargetNote.noteId)">
+              Open in Anki
+            </button>
+          </div>
           <div
-            v-if="ankiConfigured && !targetCardError && effectiveTargetNote"
+            v-else-if="ankiConfigured && !targetCardError && effectiveTargetNote"
             class="mode-toggle"
             role="group"
             aria-label="How to add to the card"
@@ -3095,7 +3101,9 @@
       <div class="selection-right">
         <button
           class="selection-btn send-btn"
-          :disabled="writing || !ankiConfigured || !hasSelection || !effectiveTargetNote"
+          :disabled="
+            writing || !!targetWarning || !ankiConfigured || !hasSelection || !effectiveTargetNote
+          "
           :title="
             !ankiConfigured
               ? 'Set up Word mining in Settings first'

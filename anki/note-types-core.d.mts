@@ -17,7 +17,22 @@ export interface NoteTypeDefinitions {
   noteTypes: NoteTypeDefinition[];
 }
 
+export type InstalledStyle =
+  number | null | "partial" | "ambiguous" | "unknown";
+type Templates = Record<string, { Front: string; Back: string }>;
+export function templateName(
+  templates: Templates,
+  configured: string,
+): string | null;
+export function installedStyle(
+  templates: Templates,
+  configured: string,
+  css: string,
+): InstalledStyle;
+
 export function installNoteTypes(deps: {
+  choose: (message: string) => string | null | Promise<string | null>;
+  confirm: (message: string) => boolean | Promise<boolean>;
   invoke: (action: string, params?: object) => Promise<unknown>;
   read: (name: string) => Promise<string> | string;
   definitions: NoteTypeDefinitions;

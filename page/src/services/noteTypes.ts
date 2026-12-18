@@ -1,15 +1,30 @@
 // Installs the bundled "Subminer Word" / "Subminer Sentence" note types from the page, using
 // the same definitions and logic as anki/install-note-types.mjs (see anki/note-types-core.mjs).
-import { installNoteTypes as install, styleVersionIn } from '../../../anki/note-types-core.mjs'
+import {
+  installNoteTypes as install,
+  installedStyle,
+  type InstalledStyle,
+} from '../../../anki/note-types-core.mjs'
 import definitions from '../../../anki/note-types.json'
 import css from '../../../anki/style.css?raw'
 import wordFront from '../../../anki/word-front.html?raw'
 import wordBack from '../../../anki/word-back.html?raw'
 import sentenceFront from '../../../anki/sentence-front.html?raw'
 import sentenceBack from '../../../anki/sentence-back.html?raw'
-import { getModelTemplates, invoke } from './ankiConnect'
+import { getModelTemplates, getModelStyling, invoke } from './ankiConnect'
 import { REPO } from './updates'
 import type { JsonValue } from '../types/json'
+
+export type { InstalledStyle }
+export function styleLabel(style: InstalledStyle): string {
+  if (typeof style === 'number') return 'v' + style
+  if (style === null) return 'unversioned'
+  return {
+    partial: 'template and CSS versions differ',
+    ambiguous: 'choose a template',
+    unknown: 'version unavailable',
+  }[style]
+}
 
 const files: Record<string, string> = {
   'style.css': css,
@@ -32,18 +47,23 @@ export const SUBMINER_NOTE_TYPES: string[] = definitions.noteTypes.map((nt) => n
 /** Card style version of the bundled templates (anki/note-types.json "styleVersion"). */
 export const STYLE_VERSION: number = definitions.styleVersion
 
-/**
- * The card style version installed in Anki for each of `names` that exists there: a number,
- * or null for templates from before card styles were versioned.
- */
+/** Check the same template the installer would replace, plus its shared CSS. */
 export async function getInstalledStyleVersions(
   names: string[],
-): Promise<Record<string, number | null>> {
+): Promise<Record<string, InstalledStyle>> {
   const entries = await Promise.all(
     names.map(async (name) => {
-      const templates = await getModelTemplates(name)
-      const [first] = Object.values(templates)
-      return [name, styleVersionIn(first?.Back)] as const
+      const nt = definitions.noteTypes.find((nt) => nt.name === name)
+      if (!nt) return [name, 'unknown'] as const
+      try {
+        const [templates, style] = await Promise.all([
+          getModelTemplates(name),
+          getModelStyling(name),
+        ])
+        return [name, installedStyle(templates, nt.cardName, style.css)] as const
+      } catch {
+        return [name, 'unknown'] as const
+      }
     }),
   )
   return Object.fromEntries(entries)
@@ -52,6 +72,8 @@ export async function getInstalledStyleVersions(
 /** Creates the note types, or updates their templates/styling and adds missing fields. */
 export function installSubminerNoteTypes(): Promise<string[]> {
   return install({
+    choose: (message) => window.prompt(message),
+    confirm: (message) => window.confirm(message),
     invoke: (action, params) => invoke(action, params as JsonValue | undefined),
     read: (name) => {
       const content = files[name]
