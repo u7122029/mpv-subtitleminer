@@ -9,6 +9,7 @@
     overwriteIndex: number | null
     /** 0-based example being deleted right now, or null. */
     deletingIndex: number | null
+    busy: boolean
   }>()
 
   const emit = defineEmits<{
@@ -210,7 +211,7 @@
             <button
               type="button"
               class="example-overwrite"
-              :disabled="overwriteIndex === i || deletingIndex !== null"
+              :disabled="busy || overwriteIndex === i || deletingIndex !== null"
               @click="choose(i)"
             >
               {{ overwriteIndex === i ? 'Chosen' : 'Overwrite' }}
@@ -219,7 +220,7 @@
               type="button"
               class="example-delete"
               :class="{ confirm: confirmDelete === i }"
-              :disabled="deletingIndex !== null"
+              :disabled="busy || deletingIndex !== null"
               :title="
                 confirmDelete === i
                   ? 'Click again to delete this example from the card in Anki'

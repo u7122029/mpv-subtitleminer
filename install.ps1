@@ -43,6 +43,15 @@ function Write-Step($message) { Write-Host "==> $message" -ForegroundColor Cyan 
 function Write-Note($message) { Write-Host "    $message" }
 function Write-Warn($message) { Write-Host "    ! $message" -ForegroundColor Yellow }
 
+function Get-InstallerDigest($path) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead((Get-Item -LiteralPath $path).FullName)
+        try { [Convert]::ToBase64String($hash.ComputeHash($stream)) }
+        finally { $stream.Dispose() }
+    } finally { $hash.Dispose() }
+}
+
 # ── Where to install ────────────────────────────────────────────────────────────────────────
 $mpvCommand = Get-Command mpv -ErrorAction SilentlyContinue
 if (-not $ConfigDir) {
@@ -117,41 +126,70 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $ConfigDir 'scripts') | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $ConfigDir 'script-opts') | Out-Null
 
-    # A running server can't be overwritten or deleted, but it can be renamed out of the way.
-    $binaryTarget = Join-Path $ConfigDir 'mpv-subtitleminer.exe'
-    if (Test-Path $binaryTarget) {
-        try {
-            Remove-Item $binaryTarget -Force
-        } catch {
-            $old = "$binaryTarget.old"
-            Remove-Item $old -Force -ErrorAction SilentlyContinue
-            Rename-Item $binaryTarget $old
-            Write-Note 'The server is running; the old copy was renamed to mpv-subtitleminer.exe.old (delete it after restarting mpv)'
-        }
+    # Stage on the destination volume. Rename the old executable even if it is running.
+    $files = [ordered]@{
+        Binary = 'mpv-subtitleminer.exe'
+        Page = 'index.html'
+        Script = 'scripts\mpv-subtitleminer.lua'
     }
-    Copy-Item $source.Binary $binaryTarget
-    Copy-Item $source.Page (Join-Path $ConfigDir 'index.html') -Force
-    Copy-Item $source.Script (Join-Path $ConfigDir 'scripts\mpv-subtitleminer.lua') -Force
-    Write-Note 'Installed the server, the page and the mpv script'
-
-    $optsTarget = Join-Path $ConfigDir 'script-opts\mpv-subtitleminer.conf'
-    if (Test-Path $optsTarget) {
-        Write-Note 'Kept your existing script-opts\mpv-subtitleminer.conf'
-    } else {
-        Copy-Item $source.Opts $optsTarget
-        Write-Note 'Added script-opts\mpv-subtitleminer.conf'
+    if (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'script-opts\mpv-subtitleminer.conf'))) {
+        $files['Opts'] = 'script-opts\mpv-subtitleminer.conf'
     }
-
-    # ── ffmpeg ──────────────────────────────────────────────────────────────────────────────
-    $ffmpegTarget = Join-Path $ConfigDir 'ffmpeg.exe'
-    if ($source.Ffmpeg -and (Test-Path $source.Ffmpeg)) {
-        try {
-            Copy-Item $source.Ffmpeg $ffmpegTarget -Force
-            Write-Note 'Installed ffmpeg.exe'
-        } catch {
-            Write-Warn "Couldn't replace ffmpeg.exe (in use?); keeping the existing one"
+    if ($source.Ffmpeg -and (Test-Path -LiteralPath $source.Ffmpeg)) {
+        $files['Ffmpeg'] = 'ffmpeg.exe'
+    }
+    $stage = Join-Path $ConfigDir ('.subminer-' + [Guid]::NewGuid())
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $hashes = @{}
+    $changed = @()
+    try {
+        foreach ($key in $files.Keys) {
+            $target = Join-Path $ConfigDir $files[$key]
+            if (Test-Path -LiteralPath $target -PathType Container) { throw "Expected a file at $target" }
+            $new = Join-Path $stage "$key.new"
+            if (-not (Test-Path -LiteralPath $source[$key] -PathType Leaf)) { throw "Missing $key" }
+            Copy-Item -LiteralPath $source[$key] -Destination $new
+            $hashes[$key] = Get-InstallerDigest $source[$key]
+            if (!(Get-Item -LiteralPath $new).Length -or (Get-InstallerDigest $new) -ne $hashes[$key]) {
+                throw "Invalid staged $key"
+            }
         }
-    } elseif (-not (Test-Path $ffmpegTarget) -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+        foreach ($key in $files.Keys) {
+            $target = Join-Path $ConfigDir $files[$key]
+            if (Test-Path -LiteralPath $target) {
+                Move-Item -LiteralPath $target -Destination (Join-Path $stage "$key.old")
+            }
+            $changed = @($key) + $changed
+            Move-Item -LiteralPath (Join-Path $stage "$key.new") -Destination $target
+            if ((Get-InstallerDigest $target) -ne $hashes[$key]) { throw "Invalid installed $key" }
+        }
+    } catch {
+        foreach ($key in $changed) {
+            $target = Join-Path $ConfigDir $files[$key]
+            $old = Join-Path $stage "$key.old"
+            try {
+                if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force }
+                if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $target }
+            } catch {
+                Write-Warn "Failed to restore $key. Recover from $stage"
+            }
+        }
+        throw
+    } finally {
+        foreach ($key in $files.Keys) {
+            Remove-Item -LiteralPath (Join-Path $stage "$key.new") -ErrorAction SilentlyContinue
+        }
+        if (!(Get-ChildItem -LiteralPath $stage -Force)) { Remove-Item -LiteralPath $stage }
+    }
+    foreach ($key in $files.Keys) {
+        Remove-Item -LiteralPath (Join-Path $stage "$key.old") -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $stage) {
+        if (Get-ChildItem -LiteralPath $stage -Force) { Write-Note "Remove $stage after restarting mpv" }
+        else { Remove-Item -LiteralPath $stage }
+    }
+    Write-Note 'Verified the server, page and mpv script'
+    if (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'ffmpeg.exe')) -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         Write-Warn 'ffmpeg not found: screenshots and audio need it. Install it with: winget install Gyan.FFmpeg'
     }
 

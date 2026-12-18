@@ -107,6 +107,41 @@ impl Default for ImageConfig {
     }
 }
 
+// Quotes group arguments. Preserve path separators and ffmpeg filter escapes.
+fn advanced_args(input: &str) -> Result<Vec<String>, &'static str> {
+    let mut args = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            if started {
+                args.push(std::mem::take(&mut word));
+                started = false;
+            }
+            continue;
+        }
+        started = true;
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if c == '\\' && quote != Some('\'') && chars.peek() == Some(&'"') {
+            word.push(chars.next().unwrap());
+        } else {
+            word.push(c);
+        }
+    }
+    if quote.is_some() {
+        return Err("unclosed quote in advanced ffmpeg arguments");
+    }
+    if started {
+        args.push(word);
+    }
+    Ok(args)
+}
+
 impl ImageConfig {
     pub fn get_extension(&self) -> &str {
         let fmt = self.format.trim_start_matches('.');
@@ -121,15 +156,19 @@ impl ImageConfig {
         }
     }
 
-    pub fn apply_to_args(&self, args: &mut Vec<String>, sub: &Subtitle) {
+    pub fn apply_to_args(
+        &self,
+        args: &mut Vec<String>,
+        sub: &Subtitle,
+    ) -> Result<(), &'static str> {
         if let Some(advanced) = &self.advanced_args {
             if self.is_animated {
                 args.extend(["-t".into(), format!("{:.3}", sub.sub_end - sub.sub_start)]);
             } else {
                 args.extend(["-vframes".into(), "1".into()]);
             }
-            args.extend(advanced.split_whitespace().map(|s| s.to_string()));
-            return;
+            args.extend(advanced_args(advanced)?);
+            return Ok(());
         }
 
         if self.is_animated {
@@ -180,6 +219,7 @@ impl ImageConfig {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -216,10 +256,10 @@ impl AudioConfig {
         }
     }
 
-    pub fn apply_to_args(&self, args: &mut Vec<String>) {
+    pub fn apply_to_args(&self, args: &mut Vec<String>) -> Result<(), &'static str> {
         if let Some(advanced) = &self.advanced_args {
-            args.extend(advanced.split_whitespace().map(|s| s.to_string()));
-            return;
+            args.extend(advanced_args(advanced)?);
+            return Ok(());
         }
 
         if self.format == "mp3" {
@@ -245,6 +285,7 @@ impl AudioConfig {
             filters.push(f.clone());
         }
         args.extend(["-af".into(), filters.join(",")]);
+        Ok(())
     }
 }
 
@@ -255,7 +296,7 @@ pub struct FfmpegRequest {
 }
 
 impl FfmpegRequest {
-    pub fn thumbnail(sub: &Subtitle, config: Option<ImageConfig>) -> Self {
+    pub fn thumbnail(sub: &Subtitle, config: Option<ImageConfig>) -> Result<Self, &'static str> {
         let config = config.unwrap_or_default();
         let is_animated = config.is_animated;
 
@@ -277,13 +318,13 @@ impl FfmpegRequest {
             sub.media_path.clone(),
         ];
 
-        config.apply_to_args(&mut args, sub);
+        config.apply_to_args(&mut args, sub)?;
 
         args.extend(["-y".into(), output.display().to_string()]);
-        Self {
+        Ok(Self {
             args,
             output_path: output,
-        }
+        })
     }
 
     pub fn audio(
@@ -291,7 +332,7 @@ impl FfmpegRequest {
         offset_start: Option<f64>,
         offset_end: Option<f64>,
         config: Option<AudioConfig>,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         Self::audio_range(
             sub.sub_start,
             sub.sub_end,
@@ -311,14 +352,17 @@ impl FfmpegRequest {
         offset_start: Option<f64>,
         offset_end: Option<f64>,
         config: Option<AudioConfig>,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         let config = config.unwrap_or_default();
         let ext = config.get_extension();
         let output = temp_path("audio", ext);
         let start_offset = offset_start.unwrap_or(DEFAULT_AUDIO_OFFSET);
         let end_offset = offset_end.unwrap_or(DEFAULT_AUDIO_OFFSET);
         let start = (sub_start - start_offset).max(0.0);
-        let duration = sub_end - sub_start + start_offset + end_offset;
+        let duration = sub_end + end_offset - start;
+        if !start.is_finite() || sub_end <= sub_start || !(0.001..=600.0).contains(&duration) {
+            return Err("audio length must be between 1 ms and 10 minutes after padding");
+        }
 
         debug!(
             "[media] Audio ({}) {:.3}-{:.3} from {}",
@@ -340,14 +384,14 @@ impl FfmpegRequest {
             "-vn".into(),
         ];
 
-        config.apply_to_args(&mut args);
+        config.apply_to_args(&mut args)?;
 
         args.extend(["-y".into(), output.display().to_string()]);
 
-        Self {
+        Ok(Self {
             args,
             output_path: output,
-        }
+        })
     }
 
     pub async fn execute(self) -> Result<String, &'static str> {
@@ -403,6 +447,34 @@ impl Drop for FfmpegRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_filters_and_paths() {
+        assert_eq!(
+            advanced_args(r#"-af "volume=2, aresample=48000" -i 'C:\My Music\a.wav' """#).unwrap(),
+            [
+                "-af",
+                "volume=2, aresample=48000",
+                "-i",
+                r"C:\My Music\a.wav",
+                ""
+            ]
+        );
+        assert!(advanced_args("-vf 'broken").is_err());
+    }
+
+    #[test]
+    fn audio_padding_is_clamped_at_zero() {
+        let clip = |start, end, left, right| {
+            FfmpegRequest::audio_range(start, end, "file", 1, Some(left), Some(right), None)
+        };
+        let job = clip(0.1, 2.0, 0.5, 0.25).unwrap();
+        assert_eq!(job.args[1], "0.000");
+        assert_eq!(job.args[5], "2.250");
+        assert_eq!(clip(0.0, 2.0, -0.25, -0.5).unwrap().args[5], "1.250");
+        assert!(clip(0.0, 1.0, -1.0, 0.0).is_err());
+        assert!(clip(0.0, 601.0, 0.0, 0.0).is_err());
+    }
 
     #[test]
     #[ignore = "subprocess fixture for timeout test"]

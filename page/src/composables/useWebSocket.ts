@@ -31,6 +31,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   const connectedPorts = ref<number[]>([])
 
   const sockets = new Map<number, WebSocket>()
+  const lost = new Set<number>()
+  let retryTimer: number | null = null
   let cycleMode: CycleMode | null = null
   let cyclePorts: number[] = []
   let cycleIndex = 0
@@ -82,6 +84,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   }
 
   function resetConnections(): void {
+    lost.clear()
+    clearTimer(retryTimer)
+    retryTimer = null
     stopCycle()
     clearTimer(connectionTimer)
     connectionTimer = null
@@ -104,6 +109,15 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     cyclePorts = []
     cycleIndex = 0
     updateAggregateStatus()
+    retryLost()
+  }
+
+  function retryLost() {
+    if (!isEnabled || !lost.size || retryTimer !== null || cycleMode) return
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null
+      if (!cycleMode && lost.size) startCycle('once', [...lost])
+    }, attemptDelay())
   }
 
   function buildCyclePorts(): number[] {
@@ -121,11 +135,11 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     return options.retryDelay ?? 1000
   }
 
-  function startCycle(mode: CycleMode): void {
+  function startCycle(mode: CycleMode, retryPorts?: number[]): void {
     if (!isEnabled || cycleMode) return
 
     cycleMode = mode
-    cyclePorts = buildCyclePorts()
+    cyclePorts = retryPorts ?? buildCyclePorts()
     cycleIndex = 0
     updateAggregateStatus()
 
@@ -176,7 +190,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
   function connectToPort(port: number): void {
     const host = options.host.value
     const attemptStartedAt = Date.now()
-    notify('connecting', port, `Connecting to port ${port}...`)
+    if (!lost.has(port)) notify('connecting', port, `Connecting to port ${port}...`)
 
     let socket: WebSocket
     try {
@@ -205,6 +219,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         return
       }
 
+      lost.delete(port)
       sockets.set(port, socket)
       activeAttempt = null
       syncConnectedPorts()
@@ -234,8 +249,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     }
 
     socket.onclose = () => {
-      clearTimer(connectionTimer)
-      connectionTimer = null
+      if (activeAttempt?.socket === socket) {
+        clearTimer(connectionTimer)
+        connectionTimer = null
+      }
 
       const wasConnected = sockets.get(port) === socket
       if (wasConnected) {
@@ -253,10 +270,9 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
         notify('disconnected', port, `Lost connection to port ${port}`)
         updateAggregateStatus()
 
-        if (sockets.size === 0) {
-          stopCycle()
-          startCycle('until-connected')
-        }
+        lost.add(port)
+        if (!sockets.size && !cycleMode) startCycle('until-connected')
+        else retryLost()
         return
       }
 
@@ -267,6 +283,7 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
       } else {
         updateAggregateStatus()
       }
+      if (!sockets.size && !cycleMode) startCycle('until-connected')
     }
   }
 
