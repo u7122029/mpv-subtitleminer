@@ -11,7 +11,13 @@ use tokio::sync::Semaphore;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+    },
+};
 
 use crate::media::FfmpegRequest;
 use crate::mpv_stream::MpvStream;
@@ -201,14 +207,8 @@ fn track_summary(track: Option<&serde_json::Value>) -> serde_json::Value {
     })
 }
 
-/// Identity of an emitted subtitle: track, a coarse start-time bucket (see
-/// `DEDUP_BUCKET_MS`), and ASS Style/Name/text. The bucket lets mpv's exact
-/// re-reports of an overlapping event collapse while keeping the same text said
-/// again later as a distinct row.
-type SubtitleKey = (SubtitleTrack, i64, String, String, String);
-
-/// Width of the start-time bucket used in `SubtitleKey`, in milliseconds.
-const DEDUP_BUCKET_MS: i64 = 5000;
+// Raw ASS timestamps are in centiseconds, independent of playback delay.
+type SubtitleKey = (SubtitleTrack, Option<i64>, i64, i64, String, String, String);
 
 /// Bounded set of recently emitted subtitle identities. mpv re-reports the same
 /// `Dialogue` line whenever an overlapping neighbor enters or leaves the screen,
@@ -255,6 +255,7 @@ const HISTORY_LIMIT: usize = 5000;
 const PAGE_WINDOW: usize = 200;
 
 struct SharedState {
+    session_id: String,
     subtitles: RwLock<BTreeMap<u64, Subtitle>>,
     media_slots: Semaphore,
     media_queue: Arc<Semaphore>,
@@ -289,6 +290,7 @@ pub struct ServerInfo {
 impl SharedState {
     fn new(mpv_commands: mpsc::Sender<String>, info: ServerInfo) -> Arc<Self> {
         Arc::new(Self {
+            session_id: uuid::Uuid::new_v4().to_string(),
             subtitles: RwLock::new(BTreeMap::new()),
             media_slots: Semaphore::new(2),
             media_queue: Arc::new(Semaphore::new(16)),
@@ -395,7 +397,7 @@ pub async fn run_server(
             )));
         }
     }
-    let listener = TcpListener::bind(("0.0.0.0", port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
 
     println!(
         "WebSocket server listening on {}",
@@ -631,6 +633,15 @@ async fn handle_mpv(
             SubtitleTrack::Secondary => current_secondary_sub_delay,
         };
         let media_path = current_path.clone().unwrap_or_default();
+        let track_id = {
+            let tracks = state.current_tracks.read().await;
+            match track {
+                SubtitleTrack::Primary => &tracks.primary,
+                SubtitleTrack::Secondary => &tracks.secondary,
+            }
+            .get("id")
+            .and_then(|id| id.as_i64())
+        };
 
         // Each Dialogue line carries its own absolute Start/End, so overlapping
         // events become independent rows with correct timing.
@@ -642,12 +653,11 @@ async fn handle_mpv(
                 continue;
             }
 
-            // Bucket the raw (pre-delay) start so re-reports collapse but the
-            // same text recurring later stays a distinct row.
-            let bucket = (raw_start * 1000.0).round() as i64 / DEDUP_BUCKET_MS;
             let key = (
                 track,
-                bucket,
+                track_id,
+                (raw_start * 100.0).round() as i64,
+                (raw_end * 100.0).round() as i64,
                 style.to_string(),
                 name.to_string(),
                 text.clone(),
@@ -691,6 +701,35 @@ fn subtitle_message(sub: &Subtitle) -> serde_json::Value {
     })
 }
 
+fn local_authority(value: &str) -> bool {
+    let (host, port) = value.split_once(':').unwrap_or((value, "80"));
+    matches!(host, "localhost" | "127.0.0.1") && port.parse::<u16>().is_ok()
+}
+
+// One page can control several local mpv ports. Native clients may omit Origin.
+#[allow(clippy::result_large_err)]
+fn check_origin(req: &Request, response: Response) -> Result<Response, ErrorResponse> {
+    let headers = req.headers();
+    let local_host = headers
+        .get("host")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(local_authority);
+    let local_origin = headers.get_all("origin").iter().all(|h| {
+        h.to_str()
+            .ok()
+            .and_then(|s| s.strip_prefix("http://"))
+            .is_some_and(local_authority)
+    });
+    if local_host && local_origin {
+        Ok(response)
+    } else {
+        Err(Response::builder()
+            .status(403)
+            .body(Some("Local page required".into()))
+            .unwrap())
+    }
+}
+
 async fn handle_client(
     stream: TcpStream,
     id: u64,
@@ -701,8 +740,19 @@ async fn handle_client(
     mut playback_rx: watch::Receiver<Playback>,
     mut last_sent: u64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let ws = accept_async(stream).await?;
+    let ws = accept_hdr_async(stream, check_origin).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
+
+    let server_info = serde_json::json!({
+        "type": "server_info",
+        "session_id": state.session_id,
+        "version": env!("CARGO_PKG_VERSION"),
+        "ffmpeg": { "found": state.info.ffmpeg_version.is_some(), "version": state.info.ffmpeg_version },
+        "can_update": local && state.info.install_dir.is_some(),
+    });
+    ws_tx
+        .send(Message::Text(server_info.to_string().into()))
+        .await?;
 
     let initial_path = state.current_media_path.read().await.clone();
     if let Some(path) = initial_path {
@@ -713,16 +763,6 @@ async fn handle_client(
     let mut jobs = JoinSet::<String>::new();
     let tracks = state.current_tracks.read().await.message();
     ws_tx.send(Message::Text(tracks.to_string().into())).await?;
-
-    let server_info = serde_json::json!({
-        "type": "server_info",
-        "version": env!("CARGO_PKG_VERSION"),
-        "ffmpeg": { "found": state.info.ffmpeg_version.is_some(), "version": state.info.ffmpeg_version },
-        "can_update": local && state.info.install_dir.is_some(),
-    });
-    ws_tx
-        .send(Message::Text(server_info.to_string().into()))
-        .await?;
 
     let initial_playback = *playback_rx.borrow_and_update();
     ws_tx
@@ -937,6 +977,11 @@ async fn handle_request(
         })
         .to_string()
     };
+    if let Some(session) = payload.get("session_id")
+        && session != &state.session_id
+    {
+        return Some(error("server session changed"));
+    }
     let Ok(request) = serde_json::from_value::<ProtocolRequest>(payload) else {
         return Some(error("invalid request"));
     };
@@ -1001,8 +1046,9 @@ async fn handle_request(
 
 async fn media_reply(request: ProtocolRequest, state: &SharedState) -> serde_json::Value {
     let history = state.subtitles.read().await;
-    let Some((mut reply, job)) = prepare_media(request, &history) else {
-        return serde_json::json!({"type":"media_error","error":"subtitle unavailable or invalid range"});
+    let (mut reply, job) = match prepare_media(request, &history) {
+        Ok(prepared) => prepared,
+        Err(reason) => return serde_json::json!({"type":"media_error","error":reason}),
     };
     drop(history);
     let result = match timeout(Duration::from_secs(30), state.media_slots.acquire()).await {
@@ -1022,17 +1068,18 @@ async fn media_reply(request: ProtocolRequest, state: &SharedState) -> serde_jso
 fn prepare_media(
     request: ProtocolRequest,
     history: &BTreeMap<u64, Subtitle>,
-) -> Option<(serde_json::Value, FfmpegRequest)> {
+) -> Result<(serde_json::Value, FfmpegRequest), &'static str> {
+    let invalid = "subtitle unavailable or invalid range";
     let span = |id, end_id| {
-        let mut start = history.get(&id)?.clone();
-        let end = history.get(&end_id)?;
+        let mut start = history.get(&id).ok_or(invalid)?.clone();
+        let end = history.get(&end_id).ok_or(invalid)?;
         if start.media_path != end.media_path || end.sub_end <= start.sub_start {
-            return None;
+            return Err(invalid);
         }
         start.sub_end = end.sub_end;
-        Some(start)
+        Ok(start)
     };
-    Some(match request {
+    Ok(match request {
         ProtocolRequest::Thumbnail {
             id,
             end_id,
@@ -1041,7 +1088,7 @@ fn prepare_media(
             let sub = span(id, end_id.unwrap_or(id))?;
             (
                 serde_json::json!({"type":"thumbnail","id":id,"end_id":end_id}),
-                FfmpegRequest::thumbnail(&sub, image_config),
+                FfmpegRequest::thumbnail(&sub, image_config)?,
             )
         }
         ProtocolRequest::Audio {
@@ -1051,7 +1098,12 @@ fn prepare_media(
             audio_config,
         } => (
             serde_json::json!({"type":"audio","id":id}),
-            FfmpegRequest::audio(history.get(&id)?, offset_start, offset_end, audio_config),
+            FfmpegRequest::audio(
+                history.get(&id).ok_or(invalid)?,
+                offset_start,
+                offset_end,
+                audio_config,
+            )?,
         ),
         ProtocolRequest::AudioRange {
             start_id,
@@ -1063,10 +1115,10 @@ fn prepare_media(
             let sub = span(start_id, end_id)?;
             (
                 serde_json::json!({"type":"audio_range","start_id":start_id,"end_id":end_id}),
-                FfmpegRequest::audio(&sub, offset_start, offset_end, audio_config),
+                FfmpegRequest::audio(&sub, offset_start, offset_end, audio_config)?,
             )
         }
-        _ => return None,
+        _ => return Err(invalid),
     })
 }
 
@@ -1096,7 +1148,7 @@ mod tests {
             image_config: None,
         };
         let mut history = BTreeMap::from([(1, line(1))]);
-        assert!(prepare_media(request(), &history).is_none());
+        assert!(prepare_media(request(), &history).is_err());
         history.insert(3, line(3));
         let (reply, _) = prepare_media(request(), &history).unwrap();
         assert_eq!(
@@ -1138,9 +1190,21 @@ mod tests {
             let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", client)
                 .await
                 .unwrap();
-            for _ in 0..3 {
+            let info: serde_json::Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(info["session_id"], state.session_id);
+            for _ in 0..2 {
                 ws.next().await.unwrap().unwrap();
             }
+            ws.send(Message::Text(
+                r#"{"request":"audio","id":1,"request_id":6,"session_id":"previous"}"#.into(),
+            ))
+            .await
+            .unwrap();
+            let stale: serde_json::Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(stale["request_id"], 6);
+            assert_eq!(stale["error"], "server session changed");
             for request in [
                 r#"{"request":"audio","id":1,"request_id":7}"#,
                 r#"{"request":"toggle_pause"}"#,
@@ -1255,11 +1319,30 @@ mod tests {
     fn key(text: &str) -> SubtitleKey {
         (
             SubtitleTrack::Primary,
+            Some(1),
             0,
+            100,
             "Default".to_string(),
             String::new(),
             text.to_string(),
         )
+    }
+
+    #[test]
+    fn local_browser_origins_only() {
+        for (origin, allowed) in [
+            ("http://127.0.0.1:61777", true),
+            ("http://localhost:5173", true),
+            ("null", false),
+            ("http://example.org", false),
+        ] {
+            let req = Request::builder()
+                .header("host", "127.0.0.1:61778")
+                .header("origin", origin)
+                .body(())
+                .unwrap();
+            assert_eq!(check_origin(&req, Response::new(())).is_ok(), allowed);
+        }
     }
 
     #[test]
@@ -1268,6 +1351,11 @@ mod tests {
         assert!(recent.insert(key("a"))); // first sighting -> emit
         assert!(!recent.insert(key("a"))); // re-report -> drop
         assert!(recent.insert(key("b")));
+        let mut repeated = key("a");
+        repeated.2 = 50;
+        assert!(recent.insert(repeated.clone()));
+        repeated.1 = Some(2);
+        assert!(recent.insert(repeated));
         recent.clear();
         assert!(recent.insert(key("a"))); // cleared -> emit again
     }

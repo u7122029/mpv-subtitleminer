@@ -282,7 +282,32 @@
   // ── Setup checklist, update notice and bundled note types ──────────────────────────────
   const PAGE_VERSION = __APP_VERSION__
   // Reported by the server on connect (latest wins if several mpv instances are connected).
-  const serverInfo = ref<ServerInfo | null>(null)
+  function newSource() {
+    return reactive({
+      session: '',
+      path: null as string | null,
+      info: null as ServerInfo | null,
+      primary: null as LoadedTrack | null,
+      secondary: null as LoadedTrack | null,
+      tracksKnown: false,
+      paused: null as boolean | null,
+      messages: [] as SubtitleMessage[],
+      selected: new Set<string>(),
+      secondarySelected: new Set<string>(),
+    })
+  }
+  const sources = new Map<number, ReturnType<typeof newSource>>()
+  function sourceFor(port: number) {
+    let source = sources.get(port)
+    if (!source) {
+      source = newSource()
+      sources.set(port, source)
+    }
+    return source
+  }
+  const activePort = ref<number>()
+  const active = computed(() => sourceFor(activePort.value ?? 0))
+  const serverInfo = computed(() => active.value.info)
 
   const latestRelease = ref<LatestRelease | null>(null)
   const updateError = ref<string | null>(null)
@@ -319,6 +344,7 @@
   const updatePhase = ref<UpdatePhase>('idle')
   const updateMessage = ref<string | null>(null)
   let updateTarget: string | null = null
+  let updatePort: number | undefined
   let restartTimer: ReturnType<typeof setTimeout> | undefined
   const RESTART_WAIT_MS = 20000
   const updating = computed(
@@ -327,9 +353,10 @@
 
   function updateNow() {
     const release = latestRelease.value
-    const port = ws.connectedPorts.value[0]
+    const port = activePort.value
     if (!release || port === undefined || !serverInfo.value?.canUpdate || updating.value) return
     updateTarget = release.version
+    updatePort = port
     updatePhase.value = 'running'
     updateMessage.value = null
     if (!ws.send({ request: 'update', version: release.version }, port)) {
@@ -616,10 +643,11 @@
 
     if (mediaSettingsChanged) {
       mediaRequests.cancel('media settings changed')
-      for (const msg of messages.value) {
-        msg.audio = undefined
-        msg.thumbnail = undefined
-      }
+      for (const source of sources.values())
+        for (const msg of source.messages) {
+          msg.audio = undefined
+          msg.thumbnail = undefined
+        }
     }
 
     showSettings.value = false
@@ -632,7 +660,14 @@
 
   type SubtitleTrack = 'primary' | 'secondary'
 
+  interface EncodedMedia {
+    data: string
+    extension: string
+    mime: string
+    config: string
+  }
   interface SubtitleMessage {
+    session: string
     id: number
     subtitle: string
     track: SubtitleTrack
@@ -643,13 +678,13 @@
     style: string
     // ASS Name/Actor field; empty when unset or for non-ASS tracks.
     name: string
-    thumbnail?: string
-    audio?: string
+    thumbnail?: EncodedMedia
+    audio?: EncodedMedia
     sourcePort: number
     uid: string
   }
 
-  const messages = ref<SubtitleMessage[]>([])
+  const messages = computed(() => active.value.messages)
   const mainRef = ref<HTMLElement | null>(null)
   const mediaRequests = useMediaRequests((payload, port) => ws.send(payload, port))
   const { loadingMedia } = mediaRequests
@@ -658,8 +693,18 @@
   const thumbHover = ref<{ uid: string; top: number; left: number } | null>(null)
   // Two independent selections, one per column. `selectedMessages` (primary) drives the
   // existing Anki/media flow; `selectedSecondary` is display/selection only for now.
-  const selectedMessages = ref<Set<string>>(new Set())
-  const selectedSecondary = ref<Set<string>>(new Set())
+  const selectedMessages = computed({
+    get: () => active.value.selected,
+    set: (s: Set<string>) => {
+      active.value.selected = s
+    },
+  })
+  const selectedSecondary = computed({
+    get: () => active.value.secondarySelected,
+    set: (s: Set<string>) => {
+      active.value.secondarySelected = s
+    },
+  })
 
   // ── ASS style/name display filter ────────────────────────────────────────────────────
   // Purely a UI display filter: hide subtitle lines by their ASS Style or Name, per track,
@@ -1091,20 +1136,24 @@
     })
   }
 
-  // Wipes the displayed subtitles and the current selection. Does NOT touch the page title -
-  // callers that need to retitle (e.g. a media change) do so themselves.
+  function resetRows(port: number, resetPlayback = true) {
+    const source = sourceFor(port)
+    mediaRequests.cancel('subtitles cleared', port)
+    source.messages = []
+    source.selected.clear()
+    source.secondarySelected.clear()
+    if (resetPlayback) {
+      playback.delete(port)
+      source.paused = null
+    }
+    if (activePort.value === port) resetPreview()
+  }
+
   function clearMessages() {
-    mediaRequests.cancel('subtitles cleared')
-    messages.value = []
-    selectedMessages.value.clear()
-    selectedSecondary.value.clear()
-    thumbHover.value = null
-    // Note: hiddenFilters is intentionally kept - clearing only wipes the displayed
-    // subtitles (and thus the chip list), not the user's style/name selections, which
-    // persist so the same styles/names stay hidden when lines stream back in.
-    // Reset each connected server's dedup set so already-seen lines can stream in
-    // again (otherwise they'd be suppressed and never reappear on the cleared screen).
-    for (const port of ws.connectedPorts.value) ws.send({ request: 'clear' }, port)
+    const port = activePort.value
+    if (port === undefined) return
+    resetRows(port, false)
+    ws.send({ request: 'clear' }, port)
   }
 
   function titleFromMediaPath(mediaPath: string): string {
@@ -1183,7 +1232,7 @@
     const secondary = lastOf(secondaryMessages.value)
     const withThumb = lastOf(messages.value.filter((m) => m.thumbnail))
     const imageSrc = withThumb?.thumbnail
-      ? `data:image/${settings.value.media.imageFormat};base64,${withThumb.thumbnail}`
+      ? `data:${withThumb.thumbnail.mime};base64,${withThumb.thumbnail.data}`
       : PREVIEW_IMAGE_PLACEHOLDER
     return {
       sentence:
@@ -1249,14 +1298,18 @@
   const selectionBarRef = ref<HTMLElement | null>(null)
   const selectionBarHeight = ref(0)
   let selectionBarObserver: ResizeObserver | null = null
-  const sendingToAnki = ref<Record<string, boolean>>({})
-  const ankiSuccess = ref<Record<string, boolean>>({})
-  const ankiError = ref<Record<string, string>>({})
+  const sendingToAnki = ref(false)
   const targetCardPreview = ref<string | null>(null)
   const loadingTargetCard = ref(false)
 
   const host = computed(() => settings.value.connection.host)
-  const ports = computed(() => settings.value.connection.ports)
+  const ports = computed(() => {
+    const configured = settings.value.connection.ports
+    const serving = Number(location.port)
+    return configured.includes(serving)
+      ? [serving, ...configured.filter((p) => p !== serving)]
+      : configured
+  })
 
   function updateLocalPorts(raw: string) {
     localPortInput.value = raw
@@ -1275,15 +1328,13 @@
     localPortInput.value = localConnection.value.ports.join(', ')
   }
 
-  // Tracks the media path the UI last reflected, so a media_changed re-sent on reconnect
-  // (same path) doesn't clear the list - only an actual file change does.
-  let lastMediaPath: string | null = null
-
-  // What mpv has loaded, for the "now playing" row under the top bar.
-  const mediaPath = ref<string | null>(null)
-  const primaryTrack = ref<LoadedTrack | null>(null)
-  const secondaryTrack = ref<LoadedTrack | null>(null)
-  const tracksKnown = ref(false)
+  const mediaPath = computed(() => active.value.path)
+  const primaryTrack = computed(() => active.value.primary)
+  const secondaryTrack = computed(() => active.value.secondary)
+  const tracksKnown = computed(() => active.value.tracksKnown)
+  watch(mediaPath, (path) => {
+    document.title = path ? titleFromMediaPath(path) : 'mpv-subtitleminer'
+  })
 
   function parseLoadedTrack(value: JsonValue | undefined): LoadedTrack | null {
     if (value === undefined || !isJsonObject(value)) return null
@@ -1299,24 +1350,19 @@
 
   // Anki metadata value for the playing media. Empty when nothing is playing.
   function buildMetadataValue(): string {
-    if (!lastMediaPath) return ''
-    const title = titleFromMediaPath(lastMediaPath)
+    if (!mediaPath.value) return ''
+    const title = titleFromMediaPath(mediaPath.value)
     return title ? `source:${title}` : ''
   }
 
   // ── Playback position (for the timeline's playhead) ────────────────────────────────────
   // Kept in plain variables, not refs: TimelinePlayhead polls playheadTime() every frame,
   // and a reactive value here would re-render the whole timeline 10 times a second.
-  // When several mpv instances are connected, the latest report wins.
-  let lastPlayback: { time: number; paused: boolean; speed: number; at: number } | null = null
+  const playback = new Map<number, { time: number; paused: boolean; speed: number; at: number }>()
   // Don't run the line on for long if reports stop (e.g. mpv froze or the socket stalled).
   const MAX_EXTRAPOLATION_SEC = 1
 
-  // mpv instance the playback reports come from; seeks go back to it.
-  let lastPlaybackPort: number | undefined
-  // Reactive copy of the pause state for the play/pause button (changes rarely, unlike the
-  // position). null when no mpv is reporting playback.
-  const playbackPaused = ref<boolean | null>(null)
+  const playbackPaused = computed(() => active.value.paused)
   // While the ruler is being dragged, the playhead follows the pointer instead of mpv.
   let scrubTime: number | null = null
   // After a scrub, reports from before the seek landed are ignored so the line doesn't
@@ -1326,7 +1372,7 @@
 
   function playheadTime(): number | null {
     if (scrubTime !== null) return scrubTime
-    const p = lastPlayback
+    const p = playback.get(activePort.value ?? 0)
     if (!p) return null
     if (p.paused) return p.time
     const elapsed = Math.min((performance.now() - p.at) / 1000, MAX_EXTRAPOLATION_SEC)
@@ -1342,78 +1388,80 @@
       const type = data.type
       if (typeof type !== 'string') return
       const d = data
-
+      const source = sourceFor(port)
       if (type === 'media_changed') {
         const path = asString(d.path)
-        // The server re-sends media_changed on every (re)connect to seed the title, so only
-        // treat it as a real file change (and clear) when the path actually differs - otherwise
-        // a transient WebSocket reconnect would wipe the accumulated list. A new file's subs are
-        // stale, so clear them just like the Clear button does, then retitle for the new file.
-        if (path !== lastMediaPath) {
-          lastMediaPath = path
-          clearMessages()
+        if (path !== source.path) {
+          resetRows(port)
+          source.path = path
         }
-        mediaPath.value = path
-        document.title = path ? titleFromMediaPath(path) : 'mpv-subtitleminer'
         return
       }
 
       if (type === 'tracks') {
-        primaryTrack.value = parseLoadedTrack(d.primary)
-        secondaryTrack.value = parseLoadedTrack(d.secondary)
-        tracksKnown.value = true
+        source.primary = parseLoadedTrack(d.primary)
+        source.secondary = parseLoadedTrack(d.secondary)
+        source.tracksKnown = true
         return
       }
 
       if (type === 'server_info') {
         const ffmpeg = d.ffmpeg !== undefined && isJsonObject(d.ffmpeg) ? d.ffmpeg : {}
-        serverInfo.value = {
+        const session = asString(d.session_id) ?? ''
+        if (!session || session !== source.session) {
+          resetRows(port)
+          source.session = session
+          source.path = null
+          source.primary = source.secondary = null
+          source.tracksKnown = false
+        }
+        source.info = {
           version: asString(d.version) ?? '?',
           ffmpegFound: ffmpeg.found === true,
           ffmpegVersion: asString(ffmpeg.version),
           canUpdate: d.can_update === true,
         }
-        onServerVersion(serverInfo.value.version)
+        if (port === updatePort) onServerVersion(source.info.version)
         return
       }
 
       if (type === 'update_status') {
-        onUpdateStatus(asString(d.state) ?? '', asString(d.version), asString(d.message))
+        if (port === (updating.value ? updatePort : activePort.value))
+          onUpdateStatus(asString(d.state) ?? '', asString(d.version), asString(d.message))
         return
       }
 
       if (type === 'playback') {
         const time = asNumber(d.time)
         const paused = time === null ? null : d.paused === true
-        if (paused !== playbackPaused.value) playbackPaused.value = paused
-        if (seekPending) {
+        source.paused = paused
+        if (port === activePort.value && seekPending) {
           const settled = time !== null && Math.abs(time - seekPending.time) < 1
           if (!settled && performance.now() < seekPending.until) return
           seekPending = null
         }
-        lastPlaybackPort = port
-        lastPlayback =
-          time === null
-            ? null
-            : {
-                time,
-                paused: d.paused === true,
-                speed: asNumber(d.speed) ?? 1,
-                at: performance.now(),
-              }
+        if (time === null) playback.delete(port)
+        else
+          playback.set(port, {
+            time,
+            paused: d.paused === true,
+            speed: asNumber(d.speed) ?? 1,
+            at: performance.now(),
+          })
         return
       }
 
       if (type === 'subtitle') {
         const msg = parseSubtitleMessage(d, port)
         if (!msg) return
-        messages.value.push(msg)
-        if (messages.value.length > 200) {
-          const removed = messages.value.shift()!
-          selectedMessages.value.delete(removed.uid)
-          selectedSecondary.value.delete(removed.uid)
+        source.messages.push(msg)
+        if (source.messages.length > 200) {
+          const removed = source.messages.shift()!
+          source.selected.delete(removed.uid)
+          source.secondarySelected.delete(removed.uid)
           clearThumbHover(removed.uid)
         }
+        if (port !== activePort.value) return
         // Follow the newest subtitle (works whether playback advanced or seeked), rather than
         // always jumping to the bottom of the time axis. Not while scrubbing on the ruler: the
         // seeks stream in subtitles, and scrolling would move the ruler under the pointer.
@@ -1444,21 +1492,31 @@
       } else if (status === 'connecting') {
         toast.info(message)
       }
-      if (status !== 'connected') {
-        lastPlayback = null
-        playbackPaused.value = null
-        serverInfo.value = null
-        tracksKnown.value = false
-      }
     },
   })
 
+  function resetPreview() {
+    thumbHover.value = null
+    seekPending = null
+    scrubTime = null
+    previewSequence++
+    currentAudio.value?.pause()
+  }
+  watch(activePort, resetPreview, { flush: 'sync' })
   watch(
     ws.connectedPorts,
     (ports, previous) => {
       for (const port of previous) {
-        if (!ports.includes(port)) mediaRequests.cancel('disconnected', port)
+        if (!ports.includes(port)) {
+          mediaRequests.cancel('disconnected', port)
+          playback.delete(port)
+          const source = sourceFor(port)
+          source.paused = null
+          source.info = null
+          source.tracksKnown = false
+        }
       }
+      if (!activePort.value || !ports.includes(activePort.value)) activePort.value = ports[0]
     },
     { flush: 'sync' },
   )
@@ -1471,7 +1529,7 @@
   // Play/pause button and keyboard shortcut
   function togglePause() {
     if (playbackPaused.value === null) return
-    sendToPort({ request: 'toggle_pause' }, lastPlaybackPort)
+    sendToPort({ request: 'toggle_pause' }, activePort.value)
   }
 
   // Space toggles play/pause, except while typing or with the settings page open.
@@ -1494,7 +1552,7 @@
   // app's windows. Without a connected server Anki may stay behind the browser.
   async function showNoteInAnki(noteId: number) {
     await anki.openNoteInBrowser(noteId)
-    const port = ws.connectedPorts.value[0]
+    const port = activePort.value
     if (port !== undefined) ws.send({ request: 'focus_anki' }, port)
   }
 
@@ -1522,11 +1580,11 @@
   }
 
   function sendSeek(time: number, exact: boolean) {
-    sendToPort({ request: 'seek', time, exact }, lastPlaybackPort)
+    sendToPort({ request: 'seek', time, exact }, activePort.value)
   }
 
   function onScrubStart(e: PointerEvent) {
-    if (e.button !== 0 || !lastPlayback || timelineHeight.value <= 0) return
+    if (e.button !== 0 || !playback.has(activePort.value ?? 0) || timelineHeight.value <= 0) return
     const target = e.target as Element | null
     if (!target?.closest('.tl-gutter, .playhead-label')) return
     const t = scrubTimeAt(e)
@@ -1558,7 +1616,8 @@
     // Hold the line where it was dropped until mpv reports the new position.
     const now = performance.now()
     seekPending = { time: t, until: now + SEEK_SETTLE_MS }
-    if (lastPlayback) lastPlayback = { ...lastPlayback, time: t, at: now }
+    const lastPlayback = playback.get(activePort.value ?? 0)
+    if (lastPlayback) Object.assign(lastPlayback, { time: t, at: now })
   }
 
   const updateSelectionBarHeight = () => {
@@ -1608,7 +1667,8 @@
     }
     const normalizedTimePos = time_pos ?? sub_start
     const track: SubtitleTrack = d.track === 'secondary' ? 'secondary' : 'primary'
-    const uid = `${port}-${id}`
+    const session = sourceFor(port).session
+    const uid = `${port}-${session}-${id}`
     return {
       id,
       subtitle,
@@ -1619,6 +1679,7 @@
       style: asString(d.style) ?? '',
       name: asString(d.name) ?? '',
       sourcePort: port,
+      session,
       uid,
     }
   }
@@ -1734,7 +1795,7 @@
   const selectionAudioKey = computed(() => {
     const range = selectionRange.value
     if (!range) return null
-    return `audio_range-${range.first.sourcePort}-${range.first.id}-${range.last.id}`
+    return `audio_range-${range.first.uid}-${range.last.id}`
   })
 
   const selectionAudioLoading = computed(() => {
@@ -1845,22 +1906,36 @@
 
   // Delete one example from the target card (from the Examples menu).
   const deletingExample = ref<number | null>(null)
+  const writing = computed(() => sendingToAnki.value || deletingExample.value !== null)
+  let selectionGeneration = 0
+  watch(
+    [activePort, selectedMessages, selectedSecondary],
+    () => {
+      selectionGeneration++
+    },
+    { deep: true, flush: 'sync' },
+  )
+  function guardSettings() {
+    const snapshot = JSON.stringify(settings.value)
+    return () => {
+      if (JSON.stringify(settings.value) !== snapshot)
+        throw new Error('Settings changed. Review the selection and try again.')
+    }
+  }
   async function deleteTargetExample(index: number) {
+    const checkSettings = guardSettings()
     const shown = effectiveTargetNote.value
     const expected = targetExamples.value[index]
-    if (!shown || !expected || deletingExample.value !== null) return
+    if (!shown || !expected || writing.value) return
     deletingExample.value = index
     try {
       // Re-read the card and make sure the example is still the one the menu showed, so
       // an edit made in Anki meanwhile can't make this delete a different example.
       const note = await anki.getNote(shown.noteId)
       if (!note) throw new Error('The card no longer exists in Anki')
+      checkSettings()
       const current = noteExamples(note)[index]
-      if (
-        !current ||
-        current.sentence !== expected.sentence ||
-        current.translation !== expected.translation
-      ) {
+      if (JSON.stringify(current) !== JSON.stringify(expected)) {
         throw new Error('The card was changed in Anki. Check its examples and try again.')
       }
       await anki.updateNoteFields(
@@ -1868,7 +1943,7 @@
         deleteExample(noteFieldGetter(note), settings.value.anki.word, index),
       )
       // Keep an "Overwrite #k" choice pointing at the same example.
-      if (overwriteIndex.value !== null) {
+      if (effectiveTargetNote.value?.noteId === shown.noteId && overwriteIndex.value !== null) {
         if (overwriteIndex.value === index) {
           overwriteIndex.value = null
           exampleModeOverride.value = null
@@ -1893,12 +1968,26 @@
     effectiveTargetNote.value ? exampleCount(effectiveTargetNote.value) + 1 : 1,
   )
 
-  watch(pickedTarget, () => void updateTargetCardPreview(true))
+  watch(
+    pickedTarget,
+    () => {
+      pickedTargetNote.value = null
+      void updateTargetCardPreview(true)
+    },
+    { flush: 'sync' },
+  )
+  let previewLookup: AbortController | undefined
+  let nextPoll = 0
+  let pollDelay = 3000
 
   // `quiet` refreshes (the periodic poll) don't flash the "Loading card..." state.
-  const updateTargetCardPreview = async (quiet = false) => {
+  const updateTargetCardPreview = async (quiet = false, periodic = false) => {
+    if (periodic && (previewLookup || Date.now() < nextPoll)) return
+    previewLookup?.abort()
     nowMs.value = Date.now()
     if (!hasSelection.value || !ankiConfigured.value) {
+      loadingTargetCard.value = false
+      previewLookup = undefined
       targetCardPreview.value = null
       targetCardNoteId.value = null
       targetCardError.value = null
@@ -1907,14 +1996,18 @@
       return
     }
 
-    if (!quiet) loadingTargetCard.value = true
+    const lookup = new AbortController()
+    previewLookup = lookup
+    loadingTargetCard.value = !quiet
     try {
       const { noteType, deck, frontField } = settings.value.anki.word
       const picked = pickedTarget.value
       const [targetNote, pickedNote] = await Promise.all([
-        anki.getLastNote(noteType, deck),
-        picked ? anki.getNote(picked.noteId) : Promise.resolve(null),
+        anki.getLastNote(noteType, deck, lookup.signal),
+        picked ? anki.getNote(picked.noteId, lookup.signal) : Promise.resolve(null),
       ])
+      if (lookup.signal.aborted) return
+      pollDelay = 3000
       autoTargetNote.value = targetNote
       // Ignore a late response for a card that is no longer the picked one.
       if (pickedTarget.value?.noteId === picked?.noteId) pickedTargetNote.value = pickedNote
@@ -1942,20 +2035,31 @@
         targetCardPreview.value = null
       }
     } catch (err) {
+      if (lookup.signal.aborted) return
+      pollDelay = Math.min(60000, pollDelay * 2)
       targetCardPreview.value = null
       targetCardNoteId.value = null
       autoTargetNote.value = null
       pickedTargetNote.value = null
       targetCardError.value = err instanceof Error ? err.message : 'Could not reach Anki'
     } finally {
-      loadingTargetCard.value = false
+      if (previewLookup === lookup) {
+        lookup.abort()
+        previewLookup = undefined
+        nextPoll = Date.now() + pollDelay
+        loadingTargetCard.value = false
+      }
     }
   }
 
   watch(
-    () => selectedMessages.value.size + selectedSecondary.value.size,
-    () => updateTargetCardPreview(),
-    { immediate: true },
+    [hasSelection, activePort, () => settings.value.anki.word],
+    () => {
+      autoTargetNote.value = null
+      pickedTargetNote.value = null
+      void updateTargetCardPreview()
+    },
+    { immediate: true, deep: true },
   )
 
   // While something is selected, keep re-checking for the target card, so a card made
@@ -1967,15 +2071,18 @@
     (active) => {
       clearInterval(targetCardPoll)
       targetCardPoll = active
-        ? setInterval(() => void updateTargetCardPreview(true), 3000)
+        ? setInterval(() => void updateTargetCardPreview(true, true), 3000)
         : undefined
     },
     { immediate: true },
   )
-  onBeforeUnmount(() => clearInterval(targetCardPoll))
+  onBeforeUnmount(() => {
+    clearInterval(targetCardPoll)
+    previewLookup?.abort()
+  })
 
   const getAudioParams = () => {
-    const media = showSettings.value ? localMedia.value : settings.value.media
+    const media = settings.value.media
     return {
       offset_start: media.audioOffsetStart,
       offset_end: media.audioOffsetEnd,
@@ -1989,7 +2096,7 @@
   }
 
   const getImageParams = () => {
-    const media = showSettings.value ? localMedia.value : settings.value.media
+    const media = settings.value.media
     return {
       image_config: {
         format: media.imageAdvanced ? media.imageAdvancedExtension : media.imageFormat,
@@ -2037,7 +2144,7 @@
     const msg = messages.value.find((m) => m.uid === hover.uid)
     if (!msg?.thumbnail) return null
     return {
-      src: `data:image/${settings.value.media.imageFormat};base64,${msg.thumbnail}`,
+      src: `data:${msg.thumbnail.mime};base64,${msg.thumbnail.data}`,
       top: hover.top,
       left: hover.left,
     }
@@ -2065,16 +2172,12 @@
     void requestAudio(range.first, range.last)
   }
 
-  const playAudio = (audioBase64: string) => {
+  const playAudio = (clip: EncodedMedia) => {
     if (currentAudio.value) {
       currentAudio.value.pause()
       currentAudio.value = null
     }
-    let mimeType = 'audio/ogg; codecs=opus'
-    if (settings.value.media.audioFormat === 'mp3') {
-      mimeType = 'audio/mpeg'
-    }
-    const audio = new Audio(`data:${mimeType};base64,${audioBase64}`)
+    const audio = new Audio(`data:${clip.mime};base64,${clip.data}`)
     currentAudio.value = audio
     audio.addEventListener('ended', () => {
       if (currentAudio.value === audio) {
@@ -2082,32 +2185,6 @@
       }
     })
     void audio.play()
-  }
-
-  const generateMediaFilename = (msgId: number, type: 'audio' | 'image') => {
-    const timestamp = Date.now()
-    const media = showSettings.value ? localMedia.value : settings.value.media
-    let ext: string
-
-    if (type === 'audio') {
-      if (media.audioAdvanced) {
-        ext = media.audioAdvancedExtension || 'mp3'
-      } else {
-        ext = media.audioFormat === 'mp3' ? 'mp3' : 'opus'
-      }
-    } else {
-      if (media.imageAdvanced) {
-        ext = media.imageAdvancedExtension || 'jpg'
-      } else {
-        const fmt = media.imageFormat
-        ext = fmt === 'jpeg' ? 'jpg' : fmt
-      }
-    }
-
-    if (ext.toLowerCase() === 'jpeg') ext = 'jpg'
-    ext = ext.replace(/^\.+/, '')
-
-    return `mpv_subtitleminer_${msgId}_${timestamp}.${ext.toLowerCase()}`
   }
 
   // Fetch/store the audio clip and thumbnail for the selection and return the
@@ -2133,8 +2210,8 @@
       audioField ? requestMediaFromServer(first, 'audio', end) : undefined,
       imageField ? requestMediaFromServer(first, 'thumbnail', end) : undefined,
     ])
-    const store = async (type: 'audio' | 'image', data: string) => {
-      const filename = generateMediaFilename(mediaId, type)
+    const store = async (type: 'audio' | 'image', { data, extension }: EncodedMedia) => {
+      const filename = `mpv_subtitleminer_${mediaId}_${Date.now()}.${extension}`
       try {
         const stored = await anki.storeMediaFile(filename, data)
         if (!stored) throw new Error('Anki returned no filename')
@@ -2175,6 +2252,8 @@
     successMessage: (count: number) => string,
     run: (sel: CardFlowSelection) => Promise<number | null>,
   ) => {
+    if (writing.value) return
+    const generation = selectionGeneration
     const primaryMsgs = getSelectedMessages()
     const secondaryMsgs = getSelectedSecondaryMessages()
     const range = getSelectionRange() // primary first/last (audio/image come from primary)
@@ -2184,15 +2263,13 @@
     // State is tracked against an anchor: the primary selection if any, else the secondary.
     const anchor = primaryMsgs[0] ?? secondaryMsgs[0]
     if (!anchor) return
-    const anchorKey = anchor.uid
     const mediaId = first?.id ?? anchor.id
-    sendingToAnki.value[anchorKey] = true
-    ankiError.value[anchorKey] = ''
+    sendingToAnki.value = true
 
     try {
       const noteId = await run({ primaryMsgs, secondaryMsgs, first, last, mediaId })
       if (noteId === null) return
-      ankiSuccess.value[anchorKey] = true
+      if (generation === selectionGeneration) clearSelection()
       const count = primaryMsgs.length + secondaryMsgs.length
       toast.success(successMessage(count), {
         duration: 5000,
@@ -2203,16 +2280,10 @@
           },
         },
       })
-
-      setTimeout(() => {
-        delete ankiSuccess.value[anchorKey]
-        clearSelection()
-      }, 2000)
     } catch (err) {
-      ankiError.value[anchorKey] = err instanceof Error ? err.message : 'Unknown error'
       toast.error(err instanceof Error ? err.message : errorFallback)
     } finally {
-      delete sendingToAnki.value[anchorKey]
+      sendingToAnki.value = false
     }
   }
 
@@ -2286,17 +2357,16 @@
         const { sentenceField, secondaryField, audioField, imageField } = settings.value.anki.word
 
         const picked = pickedTarget.value
-        const targetNote = picked
-          ? await anki.getNote(picked.noteId)
-          : await anki.getLastNote(settings.value.anki.word.noteType, settings.value.anki.word.deck)
-        if (!targetNote) {
-          if (picked) pickedTarget.value = null
-          throw new Error(
-            picked
-              ? `The picked card “${picked.label}” no longer exists in Anki`
-              : 'No target card found in Anki',
-          )
-        }
+        const shown = effectiveTargetNote.value
+        if (!shown || (picked && picked.noteId !== shown.noteId))
+          throw new Error('Wait for the target card to load.')
+        const checkSettings = guardSettings()
+        const mode = exampleMode.value
+        const index = overwriteIndex.value
+        const expected = index === null ? undefined : noteExamples(shown)[index]
+        const label = picked?.label ?? targetCardPreview.value ?? ''
+        const tags = [...settings.value.anki.word.tags]
+        const generation = selectionGeneration
 
         // The age limit guards the automatic "newest card" choice against adding to a
         // stale card by accident; a card picked by hand is used whatever its age.
@@ -2304,15 +2374,13 @@
         if (!picked && maxAgeMinutes > 0) {
           const thresholdMs = maxAgeMinutes * 60000
 
-          if (Date.now() - targetNote.noteId > thresholdMs) {
+          if (Date.now() - shown.noteId > thresholdMs) {
             throw new Error(
               `The newest card is too old (> ${maxAgeMinutes} minutes). Pick the card from the target list instead.`,
             )
           }
         }
 
-        // Decide against the card as it is now, unless the user chose a mode explicitly.
-        const mode = exampleModeOverride.value ?? defaultExampleMode(targetNote)
         const fieldUpdates: Record<string, string> = {}
         const media = await buildMediaFields(
           primaryMsgs,
@@ -2322,10 +2390,12 @@
           audioField,
           imageField,
         )
-        const label = picked ? picked.label : (targetCardPreview.value ?? '')
-
+        checkSettings()
+        const targetNote = await anki.getNote(shown.noteId)
+        checkSettings()
+        if (!targetNote || targetNote.modelName !== shown.modelName)
+          throw new Error('Target card removed or changed in Anki.')
         if (mode === 'overwrite') {
-          const index = overwriteIndex.value
           const examples = noteExamples(targetNote)
           const old = index === null ? undefined : examples[index]
           if (index === null || !old) {
@@ -2335,6 +2405,8 @@
                 : `Example #${index + 1} is no longer on the card`,
             )
           }
+          if (JSON.stringify(expected) !== JSON.stringify(old))
+            throw new Error('Example changed in Anki. Review it before overwriting.')
           const sentence =
             primaryMsgs.length > 0 ? escapeHtml(joinCleaned(primaryMsgs, cleanSentence)) : ''
           const translation =
@@ -2380,7 +2452,7 @@
             const existing = targetNote.fields[secondaryField]?.value ?? ''
             fieldUpdates[secondaryField] = preserveHtmlTags(
               existing,
-              joinCleaned(secondaryMsgs, cleanSecondary),
+              escapeHtml(joinCleaned(secondaryMsgs, cleanSecondary)),
             )
           }
 
@@ -2390,12 +2462,26 @@
 
         if (Object.keys(fieldUpdates).length === 0) return null
 
+        if (
+          mode === 'fill' &&
+          Object.keys(fieldUpdates).some(
+            (field) => noteFieldGetter(shown)(field) !== noteFieldGetter(targetNote)(field),
+          )
+        ) {
+          throw new Error('Card fields changed in Anki. Review them before filling.')
+        }
         await anki.updateNoteFields(targetNote.noteId, fieldUpdates)
-        if (picked) pickedTarget.value = null
-        exampleModeOverride.value = null
-        overwriteIndex.value = null
+        if (
+          generation === selectionGeneration &&
+          picked === pickedTarget.value &&
+          mode === exampleMode.value &&
+          index === overwriteIndex.value
+        ) {
+          if (picked) pickedTarget.value = null
+          exampleModeOverride.value = null
+          overwriteIndex.value = null
+        }
         void updateTargetCardPreview(true)
-        const tags = settings.value.anki.word.tags
         if (tags.length > 0) {
           // The fields are already committed at this point, so a tagging
           // failure must not be reported as a failed send (which would invite
@@ -2436,19 +2522,20 @@
           tags,
         } = settings.value.anki.sentence
 
+        const checkSettings = guardSettings()
         const fields: Record<string, string> = {}
 
         if (primaryField && primaryMsgs.length > 0) {
-          fields[primaryField] = joinCleaned(primaryMsgs, cleanSentence)
+          fields[primaryField] = escapeHtml(joinCleaned(primaryMsgs, cleanSentence))
         }
 
         if (secondaryField && secondaryMsgs.length > 0) {
-          fields[secondaryField] = joinCleaned(secondaryMsgs, cleanSecondary)
+          fields[secondaryField] = escapeHtml(joinCleaned(secondaryMsgs, cleanSecondary))
         }
 
         if (metadataField) {
           const metadata = buildMetadataValue()
-          if (metadata) fields[metadataField] = metadata
+          if (metadata) fields[metadataField] = escapeHtml(metadata)
         }
 
         Object.assign(
@@ -2456,6 +2543,7 @@
           await buildMediaFields(primaryMsgs, first, last, mediaId, audioField, imageField),
         )
 
+        checkSettings()
         return await anki.addNote(deck, noteType, fields, tags)
       },
     )
@@ -2465,9 +2553,31 @@
     msg: SubtitleMessage,
     type: 'audio' | 'thumbnail',
     end?: SubtitleMessage,
-  ): Promise<string> {
-    if (!end && msg[type]) return msg[type]
+  ): Promise<EncodedMedia> {
+    if (
+      msg.session !== sourceFor(msg.sourcePort).session ||
+      (end && (end.session !== msg.session || end.sourcePort !== msg.sourcePort))
+    )
+      throw new Error('Subtitle source changed.')
     const params = type === 'thumbnail' ? getImageParams() : getAudioParams()
+    const config = JSON.stringify(params)
+    if (!end && msg[type]?.config === config) return msg[type]
+    const image = 'image_config' in params
+    const extension =
+      (image ? params.image_config.format : params.audio_config.format)
+        .toLowerCase()
+        .replace(/^\.+/, '')
+        .replace(/_animated$/, '')
+        .replace(/^jpeg$/, 'jpg') || (image ? 'jpg' : 'mp3')
+    if (!/^[a-z0-9]+$/.test(extension)) throw new Error('Invalid media extension')
+    const audioTypes: Record<string, string> = {
+      mp3: 'audio/mpeg',
+      opus: 'audio/ogg; codecs=opus',
+      m4a: 'audio/mp4',
+    }
+    const mime = image
+      ? 'image/' + (extension === 'jpg' ? 'jpeg' : extension)
+      : (audioTypes[extension] ?? 'audio/' + extension)
     const kind = type === 'audio' && end ? 'audio_range' : type
     const prefix = kind === 'thumbnail' ? 'thumb' : kind
     const key = `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}`
@@ -2476,6 +2586,7 @@
       msg.sourcePort,
       {
         request: kind,
+        ...(msg.session ? { session_id: msg.session } : {}),
         ...(kind === 'audio_range' ? { start_id: msg.id } : { id: msg.id }),
         ...(end ? { end_id: end.id } : {}),
         ...params,
@@ -2483,8 +2594,9 @@
       (end ?? msg).sub_end - msg.sub_start,
       'image_config' in params && params.image_config.is_animated,
     )
-    if (!end) msg[type] = data
-    return data
+    const result = { data, config, extension, mime }
+    if (!end) msg[type] = result
+    return result
   }
 </script>
 
@@ -2543,9 +2655,18 @@
         <span class="status" :data-state="ws.status.value">
           <span class="dot" aria-hidden="true"></span>
           <span class="label">{{ ws.status.value }}</span>
-          <span v-if="ws.connectedPorts.value.length" class="port">
-            ({{ ws.connectedPorts.value.join(', ') }})
-          </span>
+          <select
+            v-if="ws.connectedPorts.value.length > 1"
+            v-model="activePort"
+            aria-label="Active mpv instance"
+            class="port"
+          >
+            <option v-for="port in ws.connectedPorts.value" :key="port" :value="port">
+              {{ port }} ·
+              {{ sourceFor(port).path ? titleFromMediaPath(sourceFor(port).path!) : 'mpv' }}
+            </option>
+          </select>
+          <span v-else-if="activePort" class="port">({{ activePort }})</span>
         </span>
       </div>
       <div class="controls">
@@ -2959,7 +3080,9 @@
               Add example #{{ nextExampleNumber }}
             </button>
             <CardExamples
+              :key="JSON.stringify([effectiveTargetNote.noteId, targetExamples])"
               :examples="targetExamples"
+              :busy="sendingToAnki"
               :overwrite-index="exampleMode === 'overwrite' ? overwriteIndex : null"
               :deleting-index="deletingExample"
               @overwrite="chooseOverwrite"
@@ -2972,7 +3095,7 @@
       <div class="selection-right">
         <button
           class="selection-btn send-btn"
-          :disabled="!ankiConfigured || !hasSelection"
+          :disabled="writing || !ankiConfigured || !hasSelection || !effectiveTargetNote"
           :title="
             !ankiConfigured
               ? 'Set up Word mining in Settings first'
@@ -2988,7 +3111,7 @@
         <button
           v-if="sentenceConfigured"
           class="selection-btn create-btn"
-          :disabled="selectedMessages.size === 0"
+          :disabled="writing || selectedMessages.size === 0"
           :title="selectedMessages.size === 0 ? 'Needs at least one primary-column subtitle' : ''"
           @click="createSentenceCard"
         >
@@ -3722,6 +3845,16 @@
 
   .status .port {
     color: #7c8aa1;
+  }
+
+  .status select.port {
+    max-width: min(24vw, 18rem);
+    padding: 4px 6px;
+    background: #17202f;
+    color: #e0e7ef;
+    border: 1px solid #475569;
+    border-radius: 5px;
+    font: inherit;
   }
 
   .controls {

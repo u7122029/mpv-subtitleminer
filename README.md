@@ -113,24 +113,13 @@ A message confirms the card was saved. Its **Browse** button opens the card in A
 | Page  | Drag the time ruler | Scrub through the video             |
 | Page  | <kbd>Esc</kbd>      | Close Settings without saving       |
 
-### Opening the page from disk
+### Local connections and media settings
 
-Pressing <kbd>Ctrl+o</kbd> in mpv (or visiting `http://127.0.0.1:61777/`) is the easiest way to open the page. If you'd rather open `index.html` directly from disk, AnkiConnect blocks it until you add `"null"` to `webCorsOriginList` in its config (Anki → Tools → Add-ons → AnkiConnect → Config):
+Open the page with <kbd>Ctrl+o</kbd> in mpv. The server listens on IPv4 loopback only. Browser connections require a page served over HTTP from `127.0.0.1` or `localhost`. LAN access and opening `index.html` directly from disk are unsupported. Browser settings are separate for each address and port.
 
-```json
-{
-  "apiKey": null,
-  "apiLogPath": null,
-  "ignoreOriginList": [],
-  "webBindAddress": "127.0.0.1",
-  "webBindPort": 8765,
-  "webCorsOriginList": ["http://localhost", "null"]
-}
-```
+Click **Connect** again to discover more mpv instances on the configured ports. Use the port selector to switch timelines. Each instance keeps its own selection until the file changes or the server restarts.
 
-![AnkiConnect CORS config example](img/cors.png)
-
-Settings are stored per address in the browser, so settings saved while using one address (from disk, or a different port) don't carry over to another.
+Audio clips must last between 1 millisecond and 10 minutes including padding. Advanced ffmpeg arguments are trusted input. Use single or double quotes to group values with spaces, for example `-af "volume=2, aresample=48000"`. Backslashes in paths are preserved. Outside single quotes, `\"` inserts a literal double quote. The server passes arguments directly to ffmpeg without shell expansion.
 
 ### Building from source
 

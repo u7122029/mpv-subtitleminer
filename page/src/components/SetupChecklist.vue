@@ -109,9 +109,8 @@
         'Check that Anki is running and the AnkiConnect add-on (code 2055492159) is installed.'
       if (openedFromDisk) {
         help +=
-          ' This page was opened from disk, which AnkiConnect blocks by default. Press Ctrl+o ' +
-          `in mpv to open it from ${pageUrlHint.value} instead (no AnkiConnect changes needed), ` +
-          'or add "null" to webCorsOriginList in AnkiConnect\'s config.'
+          ' The subtitle server blocks pages opened from disk. Press Ctrl+o ' +
+          `in mpv to open the page from ${pageUrlHint.value}.`
       } else if (!servedByMpv && origin) {
         help +=
           ` AnkiConnect may be blocking this address (${origin.origin}). Open the page from ` +

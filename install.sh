@@ -56,8 +56,27 @@ fi
 step "Installing into $CONFIG_DIR"
 
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+STAGE=""
+CHANGED=""
+cleanup() {
+  trap - EXIT INT TERM HUP
+  failed=0
+  for file in $CHANGED; do
+    if [ -f "$STAGE/old/$file" ]; then
+      mv -f "$STAGE/old/$file" "$CONFIG_DIR/$file" || failed=1
+    else
+      rm -f "$CONFIG_DIR/$file" || failed=1
+    fi
+  done
+  if [ "$failed" = 1 ]; then
+    warn "Rollback incomplete. Recover files from $STAGE/old"
+  elif [ -n "$STAGE" ]; then
+    rm -rf "$STAGE"
+  fi
+  if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # ── Where the files come from ─────────────────────────────────────────────────────────────
 if [ "$LOCAL" = 1 ]; then
@@ -128,25 +147,42 @@ fi
 # ── Copy ──────────────────────────────────────────────────────────────────────────────────
 mkdir -p "$CONFIG_DIR/scripts" "$CONFIG_DIR/script-opts"
 
-# Copy then rename, so a running server's binary is replaced rather than written into
-# ("Text file busy").
-BIN_TARGET="$CONFIG_DIR/$(basename "$BIN")"
-cp "$BIN" "$BIN_TARGET.new"
-chmod 755 "$BIN_TARGET.new"
-mv -f "$BIN_TARGET.new" "$BIN_TARGET"
+STAGE=$(mktemp -d "$CONFIG_DIR/.subminer-XXXXXX")
+mkdir -p "$STAGE/new/scripts" "$STAGE/new/script-opts" "$STAGE/old/scripts" "$STAGE/old/script-opts"
+FILES=""
+stage_file() {
+  [ -f "$1" ] && [ -s "$1" ] || die "Missing or empty $1"
+  [ ! -d "$CONFIG_DIR/$2" ] || die "Expected a file at $CONFIG_DIR/$2"
+  cp "$1" "$STAGE/new/$2"
+  cmp "$1" "$STAGE/new/$2"
+  if [ -f "$CONFIG_DIR/$2" ]; then
+    cp -p "$CONFIG_DIR/$2" "$STAGE/old/$2"
+  fi
+  FILES="$FILES $2"
+}
+binary=$(basename "$BIN")
+stage_file "$BIN" "$binary"
+chmod 755 "$STAGE/new/$binary"
 if [ "$(uname -s)" = Darwin ]; then
-  xattr -d com.apple.quarantine "$BIN_TARGET" 2>/dev/null || true
+  xattr -d com.apple.quarantine "$STAGE/new/$binary" 2>/dev/null || true
 fi
-cp "$PAGE" "$CONFIG_DIR/index.html"
-cp "$SCRIPT" "$CONFIG_DIR/scripts/mpv-subtitleminer.lua"
-note "Installed the server, the page and the mpv script"
+stage_file "$PAGE" index.html
+stage_file "$SCRIPT" scripts/mpv-subtitleminer.lua
+if [ ! -f "$CONFIG_DIR/script-opts/mpv-subtitleminer.conf" ]; then
+  stage_file "$OPTS" script-opts/mpv-subtitleminer.conf
+fi
 
-if [ -f "$CONFIG_DIR/script-opts/mpv-subtitleminer.conf" ]; then
-  note "Kept your existing script-opts/mpv-subtitleminer.conf"
-else
-  cp "$OPTS" "$CONFIG_DIR/script-opts/mpv-subtitleminer.conf"
-  note "Added script-opts/mpv-subtitleminer.conf"
-fi
+# FILES contains only the fixed relative names above. Rename over running binaries.
+for file in $FILES; do
+  CHANGED="$file $CHANGED"
+  mv -f "$STAGE/new/$file" "$CONFIG_DIR/$file"
+done
+[ -x "$CONFIG_DIR/$binary" ] || die "Installed binary is not executable"
+cmp "$BIN" "$CONFIG_DIR/$binary"
+cmp "$PAGE" "$CONFIG_DIR/index.html"
+cmp "$SCRIPT" "$CONFIG_DIR/scripts/mpv-subtitleminer.lua"
+CHANGED=""
+note "Verified the server, page and mpv script"
 
 # ── Dependencies ──────────────────────────────────────────────────────────────────────────
 if ! command -v ffmpeg >/dev/null 2>&1 && [ ! -x "$CONFIG_DIR/ffmpeg" ]; then

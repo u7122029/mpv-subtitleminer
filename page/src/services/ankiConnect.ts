@@ -44,41 +44,40 @@ class AnkiConnectError extends Error {
   }
 }
 
-export async function invoke<T>(action: string, params?: JsonValue): Promise<T> {
+export async function invoke<T>(
+  action: string,
+  params?: JsonValue,
+  signal?: AbortSignal,
+): Promise<T> {
   const request: AnkiRequest = { action, version: API_VERSION }
   if (params) {
     request.params = params
   }
 
-  let response: Response
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30000)
   try {
-    response = await fetch(ANKI_CONNECT_URL, {
+    const response = await fetch(ANKI_CONNECT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     })
+    if (!response.ok)
+      throw new AnkiConnectError(`[${action}] HTTP ${response.status}: ${response.statusText}`)
+    const data = (await response.json()) as AnkiResponse<T>
+    if (data.error) throw new AnkiConnectError(`[${action}] ${data.error}`)
+    return data.result
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    throw new AnkiConnectError(`[${action}] Network error: ${message}`)
+    if (controller.signal.aborted)
+      throw new AnkiConnectError(
+        `[${action}] Anki timed out. Changes may have completed. Check Anki before retrying.`,
+      )
+    if (err instanceof AnkiConnectError) throw err
+    throw new AnkiConnectError(`[${action}] ${String(err)}`)
+  } finally {
+    clearTimeout(timer)
   }
-
-  if (!response.ok) {
-    throw new AnkiConnectError(`[${action}] HTTP ${response.status}: ${response.statusText}`)
-  }
-
-  let data: AnkiResponse<T>
-  try {
-    data = (await response.json()) as AnkiResponse<T>
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    throw new AnkiConnectError(`[${action}] Failed to parse response: ${message}`)
-  }
-
-  if (data.error) {
-    throw new AnkiConnectError(`[${action}] ${data.error}`)
-  }
-
-  return data.result
 }
 
 async function multiInvoke<T>(actions: AnkiActionRequest[]): Promise<AnkiActionResponse<T>[]> {
@@ -174,15 +173,15 @@ export async function addNote(
  * Find notes matching a query
  * @param query Anki search query (e.g., "deck:Default added:1")
  */
-async function findNotes(query: string): Promise<number[]> {
-  return invoke<number[]>('findNotes', { query })
+async function findNotes(query: string, signal?: AbortSignal): Promise<number[]> {
+  return invoke<number[]>('findNotes', { query }, signal)
 }
 
 /**
  * Get detailed info about notes
  */
-async function getNotesInfo(notes: number[]): Promise<NoteInfo[]> {
-  return invoke<NoteInfo[]>('notesInfo', { notes })
+async function getNotesInfo(notes: number[], signal?: AbortSignal): Promise<NoteInfo[]> {
+  return invoke<NoteInfo[]>('notesInfo', { notes }, signal)
 }
 
 /**
@@ -232,34 +231,39 @@ async function getRecentNotes(
   count: number = 10,
   modelName?: string,
   deck?: string,
+  signal?: AbortSignal,
 ): Promise<NoteInfo[]> {
   const scope = scopeQuery(modelName, deck)
-  const noteIds = await findNotes(`${scope} added:1`.trim())
+  const noteIds = await findNotes(`${scope} added:1`.trim(), signal)
   if (noteIds.length === 0) {
     // Try last 7 days
-    const weekNoteIds = await findNotes(`${scope} added:7`.trim())
+    const weekNoteIds = await findNotes(`${scope} added:7`.trim(), signal)
     if (weekNoteIds.length === 0) return []
     const recentIds = [...weekNoteIds].sort((a, b) => a - b).slice(-count)
-    return getNotesInfo(recentIds)
+    return getNotesInfo(recentIds, signal)
   }
 
   const recentIds = [...noteIds].sort((a, b) => a - b).slice(-count)
-  return getNotesInfo(recentIds)
+  return getNotesInfo(recentIds, signal)
 }
 
 /**
  * Find the last added note of a specific type
  */
-export async function getLastNote(modelName?: string, deck?: string): Promise<NoteInfo | null> {
-  const notes = await getRecentNotes(1, modelName, deck)
+export async function getLastNote(
+  modelName?: string,
+  deck?: string,
+  signal?: AbortSignal,
+): Promise<NoteInfo | null> {
+  const notes = await getRecentNotes(1, modelName, deck, signal)
   return notes[0] ?? null
 }
 
 /**
  * Get a single note by id, or null if it no longer exists
  */
-export async function getNote(noteId: number): Promise<NoteInfo | null> {
-  const [info] = await getNotesInfo([noteId])
+export async function getNote(noteId: number, signal?: AbortSignal): Promise<NoteInfo | null> {
+  const [info] = await getNotesInfo([noteId], signal)
   // notesInfo returns an empty object for ids that don't exist.
   return info && info.noteId ? info : null
 }
