@@ -163,8 +163,10 @@ Release zips are on the [Releases page](https://github.com/u7122029/mpv-subtitle
 
 - **Linux (x86_64)**: `mpv-subtitleminer-x86_64-unknown-linux-gnu.zip`
 - **macOS (Intel)**: `mpv-subtitleminer-x86_64-apple-darwin.zip`
-- **macOS (Apple Silicon)**: `mpv-subtitleminer-aarch64-apple-darwin.zip`. Occasionally a release ships without it, when GitHub had no Apple Silicon build machine free. `install.sh` then installs the Intel build, which runs under Rosetta 2.
+- **macOS (Apple Silicon)**: `mpv-subtitleminer-aarch64-apple-darwin.zip`
 - **Windows (x86_64)**: `mpv-subtitleminer-x86_64-pc-windows-msvc.zip` (includes `ffmpeg.exe`)
+
+A release can ship without one or both macOS zips: a macOS build is skipped if GitHub has no macOS build machine free within 15 seconds. Without the Apple Silicon zip, `install.sh` installs the Intel build, which runs under Rosetta 2. Without the Intel zip, install an earlier release with `install.sh --version <tag>` or build from source.
 
 The original project's releases are on [its Releases page](https://github.com/friedrich-de/mpv-subtitleminer/releases), but they don't include anything under [New in this fork](#new-in-this-fork).
 

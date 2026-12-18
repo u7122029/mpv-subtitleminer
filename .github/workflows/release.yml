@@ -32,13 +32,15 @@ jobs:
             artifact: mpv-subtitleminer-x86_64-unknown-linux-gnu
             bin: mpv-subtitleminer
             target: x86_64-unknown-linux-gnu
+          # The macOS builds are optional: GitHub's macOS runners are often short on
+          # capacity, so the watchdog job gives up on a macOS build that hasn't got a runner
+          # within 15 seconds and the release goes out without its zip. Without the Apple
+          # Silicon zip, install.sh falls back to the Intel build under Rosetta 2.
           - os: macos-15-intel
             artifact: mpv-subtitleminer-x86_64-apple-darwin
             bin: mpv-subtitleminer
             target: x86_64-apple-darwin
-          # Optional: GitHub's Apple Silicon runners are often short on capacity, and a job
-          # that never gets a runner is cancelled. The release goes out without this zip
-          # rather than waiting; install.sh falls back to the Intel build under Rosetta 2.
+            optional: true
           - os: macos-latest
             artifact: mpv-subtitleminer-aarch64-apple-darwin
             bin: mpv-subtitleminer
@@ -156,11 +158,29 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.zip
 
+  # Waits for the builds, but not for a macOS build still waiting for a runner after 15
+  # seconds. The release job depends on this rather than on `build`, which would wait for
+  # every build however long it's queued.
+  watchdog:
+    name: Wait for builds
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Wait for the builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_JOB: Wait for builds
+          WATCH_JOBS: ^build
+        run: bash .github/scripts/mac-runner-watchdog.sh
+
   release:
-    needs: build
-    # always(): run even when a build was cancelled or failed. The "Check the required
-    # builds" step below decides whether there's enough to publish.
-    if: always() && (github.event_name == 'push' || !inputs.dry_run)
+    needs: watchdog
+    # The watchdog succeeds whether or not the builds did (it only waits for them); the
+    # "Check the required builds" step below decides whether there's enough to publish.
+    if: needs.watchdog.result == 'success' && (github.event_name == 'push' || !inputs.dry_run)
     runs-on: ubuntu-latest
 
     steps:
@@ -194,13 +214,12 @@ jobs:
         with:
           path: artifacts
 
-      # Linux, Intel macOS and Windows must all be there; Apple Silicon is optional.
+      # Linux and Windows must be there; the macOS builds are optional.
       - name: Check the required builds
         id: builds
         run: |
           missing=0
           for a in mpv-subtitleminer-x86_64-unknown-linux-gnu \
-                   mpv-subtitleminer-x86_64-apple-darwin \
                    mpv-subtitleminer-x86_64-pc-windows-msvc; do
             if [ ! -f "artifacts/$a/$a.zip" ]; then
               echo "::error::The $a build is missing, so not releasing."
@@ -209,11 +228,19 @@ jobs:
           done
           [ "$missing" = 0 ] || exit 1
           arm=mpv-subtitleminer-aarch64-apple-darwin
-          if [ -f "artifacts/$arm/$arm.zip" ]; then
-            echo "arm_note=" >> "$GITHUB_OUTPUT"
-          else
+          intel=mpv-subtitleminer-x86_64-apple-darwin
+          earlier='Install an earlier release with `install.sh --version <tag>`, or build from source.'
+          if [ ! -f "artifacts/$intel/$intel.zip" ] && [ ! -f "artifacts/$arm/$arm.zip" ]; then
+            echo "::warning::Both macOS builds are missing; releasing without them."
+            echo "arm_note=macOS: no macOS runner was available, so this release has no macOS build. $earlier" >> "$GITHUB_OUTPUT"
+          elif [ ! -f "artifacts/$intel/$intel.zip" ]; then
+            echo "::warning::The Intel macOS build is missing; releasing without it."
+            echo "arm_note=Intel Macs: no Intel macOS runner was available, so this release has no Intel build. $earlier" >> "$GITHUB_OUTPUT"
+          elif [ ! -f "artifacts/$arm/$arm.zip" ]; then
             echo "::warning::The Apple Silicon build is missing; releasing without it."
             echo "arm_note=Apple Silicon Macs: there's no native build in this release, so the installer uses the Intel build, which runs under Rosetta 2." >> "$GITHUB_OUTPUT"
+          else
+            echo "arm_note=" >> "$GITHUB_OUTPUT"
           fi
 
       # The commits since the previous release, grouped into features, bug fixes and other
@@ -260,3 +287,23 @@ jobs:
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
+
+  # A macOS build the watchdog gave up on would otherwise stay queued (keeping the run open)
+  # until a runner turns up. Once everything else is done, cancel the run to drop it.
+  cleanup:
+    name: Cancel queued macOS builds
+    needs: [watchdog, release]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cancel the run if a macOS build is still queued
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_JOB: Cancel queued macOS builds
+          WATCH_JOBS: ^build
+          CANCEL: "true"
+        run: bash .github/scripts/mac-runner-watchdog.sh

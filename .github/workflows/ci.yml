@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: ShellCheck the shell scripts
-        run: shellcheck install.sh .github/scripts/release-notes.sh
+        run: shellcheck install.sh .github/scripts/release-notes.sh .github/scripts/mac-runner-watchdog.sh
 
       - name: Parse install.ps1
         shell: pwsh
@@ -86,3 +86,22 @@ jobs:
 
       - name: Note-type installer against a mock AnkiConnect
         run: node anki/test-note-types-core.mjs
+
+  # GitHub's macOS runners (Apple Silicon especially) are often short on capacity, and a
+  # queued job can't be given a timeout. Once the other jobs have finished, cancel the run
+  # if a macOS job still hasn't got a runner 15 seconds after it was queued.
+  mac-watchdog:
+    name: macOS runner watchdog
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Give up on queued macOS jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELF_JOB: macOS runner watchdog
+          CANCEL: "true"
+        run: bash .github/scripts/mac-runner-watchdog.sh
