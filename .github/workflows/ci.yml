@@ -57,6 +57,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Media request tests
+        run: node --test tests/mediaRequests.test.mjs
+
       - name: Formatting
         run: npm run format
 

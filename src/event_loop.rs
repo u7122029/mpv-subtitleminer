@@ -1,13 +1,15 @@
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -138,7 +140,11 @@ pub struct Playback {
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { time: None, paused: true, speed: 1.0 }
+        Self {
+            time: None,
+            paused: true,
+            speed: 1.0,
+        }
     }
 }
 
@@ -245,8 +251,13 @@ impl RecentSubtitles {
     }
 }
 
+const HISTORY_LIMIT: usize = 5000;
+const PAGE_WINDOW: usize = 200;
+
 struct SharedState {
-    subtitles: RwLock<HashMap<u64, Subtitle>>,
+    subtitles: RwLock<BTreeMap<u64, Subtitle>>,
+    media_slots: Semaphore,
+    media_queue: Arc<Semaphore>,
     current_media_path: RwLock<Option<String>>,
     current_tracks: RwLock<Tracks>,
     /// Dedup set for the duplicate Dialogue lines mpv re-reports around overlaps.
@@ -278,7 +289,9 @@ pub struct ServerInfo {
 impl SharedState {
     fn new(mpv_commands: mpsc::Sender<String>, info: ServerInfo) -> Arc<Self> {
         Arc::new(Self {
-            subtitles: RwLock::new(HashMap::new()),
+            subtitles: RwLock::new(BTreeMap::new()),
+            media_slots: Semaphore::new(2),
+            media_queue: Arc::new(Semaphore::new(16)),
             current_media_path: RwLock::new(None),
             current_tracks: RwLock::new(Tracks::default()),
             recent: Mutex::new(RecentSubtitles::new(512)),
@@ -343,9 +356,10 @@ async fn get_mpv_pid(mpv: &mut MpvStream) -> std::io::Result<u32> {
     };
     let status = json.get("error").and_then(|e| e.as_str()).unwrap_or("");
     if status != "success" {
-        return Err(std::io::Error::other(
-            format!("mpv returned error querying PID: {}", status),
-        ));
+        return Err(std::io::Error::other(format!(
+            "mpv returned error querying PID: {}",
+            status
+        )));
     }
 
     let pid = json
@@ -375,12 +389,10 @@ pub async fn run_server(
     if let Some(expected) = expected_mpv_pid {
         let actual = get_mpv_pid(&mut mpv).await?;
         if actual != expected {
-            return Err(std::io::Error::other(
-                format!(
-                    "MPV_IPC_PID_MISMATCH expected={} actual={} socket={}",
-                    expected, actual, socket_path
-                ),
-            ));
+            return Err(std::io::Error::other(format!(
+                "MPV_IPC_PID_MISMATCH expected={} actual={} socket={}",
+                expected, actual, socket_path
+            )));
         }
     }
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
@@ -416,7 +428,15 @@ pub async fn run_server(
         let id = client_id;
 
         let client_state = state.clone();
-        let client_rx = subtitle_tx.subscribe();
+        // Subscribe and capture the replay boundary together so recovery never
+        // revives lines from before this connection.
+        let (client_rx, last_id) = {
+            let history = state.subtitles.read().await;
+            (
+                subtitle_tx.subscribe(),
+                history.keys().next_back().copied().unwrap_or(0),
+            )
+        };
         let client_playback_rx = playback_tx.subscribe();
 
         tokio::spawn(async move {
@@ -440,8 +460,16 @@ pub async fn run_server(
             }
             info!("[client:{}] Connected from {}", id, addr);
             let local = addr.ip().is_loopback();
-            if let Err(e) =
-                handle_client(stream, id, local, client_state, client_rx, client_playback_rx).await
+            if let Err(e) = handle_client(
+                stream,
+                id,
+                local,
+                client_state,
+                client_rx,
+                client_playback_rx,
+                last_id,
+            )
+            .await
             {
                 debug!("[client:{}] Disconnected: {}", id, e);
             } else {
@@ -537,6 +565,7 @@ async fn handle_mpv(
                 if current_path.as_deref() != Some(&path) {
                     current_path = Some(path.clone());
                     state.recent.lock().await.clear();
+                    state.subtitles.write().await.clear();
                     *state.current_media_path.write().await = Some(path.clone());
                     let _ = tx.send(SubtitleEvent::MediaChanged(path));
                 }
@@ -606,8 +635,7 @@ async fn handle_mpv(
         // Each Dialogue line carries its own absolute Start/End, so overlapping
         // events become independent rows with correct timing.
         for dialogue in ass_full.lines() {
-            let Some((raw_start, raw_end, style, name, text)) = parse_ass_dialogue(dialogue)
-            else {
+            let Some((raw_start, raw_end, style, name, text)) = parse_ass_dialogue(dialogue) else {
                 continue;
             };
             if text.is_empty() {
@@ -617,7 +645,13 @@ async fn handle_mpv(
             // Bucket the raw (pre-delay) start so re-reports collapse but the
             // same text recurring later stays a distinct row.
             let bucket = (raw_start * 1000.0).round() as i64 / DEDUP_BUCKET_MS;
-            let key = (track, bucket, style.to_string(), name.to_string(), text.clone());
+            let key = (
+                track,
+                bucket,
+                style.to_string(),
+                name.to_string(),
+                text.clone(),
+            );
             if !state.recent.lock().await.insert(key) {
                 continue;
             }
@@ -638,11 +672,23 @@ async fn handle_mpv(
             };
             debug!("[{}:{}] Broadcasting", track.as_str(), subtitle_id);
             info!("[{}:{}] {}", track.as_str(), subtitle_id, sub.text);
-            state.subtitles.write().await.insert(subtitle_id, sub.clone());
+            let mut history = state.subtitles.write().await;
+            history.insert(subtitle_id, sub.clone());
+            if history.len() > HISTORY_LIMIT {
+                history.pop_first();
+            }
             let _ = tx.send(SubtitleEvent::New(sub));
         }
         continue;
     }
+}
+
+fn subtitle_message(sub: &Subtitle) -> serde_json::Value {
+    serde_json::json!({
+        "type": "subtitle", "id": sub.id, "subtitle": sub.text,
+        "sub_start": sub.sub_start, "sub_end": sub.sub_end,
+        "track": sub.track.as_str(), "style": sub.style, "name": sub.name,
+    })
 }
 
 async fn handle_client(
@@ -653,14 +699,18 @@ async fn handle_client(
     state: Arc<SharedState>,
     mut subtitle_rx: broadcast::Receiver<SubtitleEvent>,
     mut playback_rx: watch::Receiver<Playback>,
+    mut last_sent: u64,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ws = accept_async(stream).await?;
     let (mut ws_tx, mut ws_rx) = ws.split();
 
-    if let Some(path) = state.current_media_path.read().await.clone() {
+    let initial_path = state.current_media_path.read().await.clone();
+    if let Some(path) = initial_path {
         let msg = serde_json::json!({ "type": "media_changed", "path": path });
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
+    // Dropping the set on EOF or send failure aborts this client's queued and running work.
+    let mut jobs = JoinSet::<String>::new();
     let tracks = state.current_tracks.read().await.message();
     ws_tx.send(Message::Text(tracks.to_string().into())).await?;
 
@@ -670,10 +720,14 @@ async fn handle_client(
         "ffmpeg": { "found": state.info.ffmpeg_version.is_some(), "version": state.info.ffmpeg_version },
         "can_update": local && state.info.install_dir.is_some(),
     });
-    ws_tx.send(Message::Text(server_info.to_string().into())).await?;
+    ws_tx
+        .send(Message::Text(server_info.to_string().into()))
+        .await?;
 
     let initial_playback = *playback_rx.borrow_and_update();
-    ws_tx.send(Message::Text(playback_message(&initial_playback).into())).await?;
+    ws_tx
+        .send(Message::Text(playback_message(&initial_playback).into()))
+        .await?;
     let mut update_rx = state.update_events.subscribe();
     let mut playback_tick = interval(PLAYBACK_SEND_INTERVAL);
     playback_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -687,18 +741,47 @@ async fn handle_client(
                 }
             }
 
-            Ok(event) = subtitle_rx.recv() => {
+            result = subtitle_rx.recv() => {
+                let event = match result {
+                    Ok(event) => event,
+                    Err(broadcast::error::RecvError::Closed) => return Ok(()),
+                    Err(broadcast::error::RecvError::Lagged(count)) => {
+                        warn!("[client:{id}] Missed {count} events, replaying recent subtitles");
+                        // The producer holds this lock through the broadcast. Resubscribe
+                        // under it so the snapshot and live stream meet without a gap.
+                        let history = state.subtitles.read().await;
+                        subtitle_rx = subtitle_rx.resubscribe();
+                        let path = state.current_media_path.read().await.clone();
+                        let tracks = state.current_tracks.read().await.message();
+                        let mut rows: Vec<_> = history
+                            .range((last_sent + 1)..).rev().take(PAGE_WINDOW + 1)
+                            .map(|(_, sub)| sub.clone()).collect();
+                        drop(history);
+                        let truncated = rows.len() > PAGE_WINDOW;
+                        rows.truncate(PAGE_WINDOW);
+                        rows.reverse();
+                        let notice = serde_json::json!({"type":"lagged","count":count,"truncated":truncated});
+                        ws_tx.send(Message::Text(notice.to_string().into())).await?;
+                        if let Some(path) = path {
+                            let media = serde_json::json!({"type":"media_changed","path":path});
+                            ws_tx.send(Message::Text(media.to_string().into())).await?;
+                        }
+                        ws_tx.send(Message::Text(tracks.to_string().into())).await?;
+                        for sub in rows {
+                            last_sent = sub.id;
+                            ws_tx.send(Message::Text(subtitle_message(&sub).to_string().into())).await?;
+                        }
+                        continue;
+                    }
+                };
                 let msg = match event {
-                    SubtitleEvent::New(sub) => serde_json::json!({
-                        "type": "subtitle",
-                        "id": sub.id,
-                        "subtitle": sub.text,
-                        "sub_start": sub.sub_start,
-                        "sub_end": sub.sub_end,
-                        "track": sub.track.as_str(),
-                        "style": sub.style,
-                        "name": sub.name,
-                    }),
+                    SubtitleEvent::New(sub) => {
+                        if sub.id <= last_sent {
+                            continue;
+                        }
+                        last_sent = sub.id;
+                        subtitle_message(&sub)
+                    }
                     SubtitleEvent::MediaChanged(path) => serde_json::json!({
                         "type": "media_changed",
                         "path": path,
@@ -712,10 +795,16 @@ async fn handle_client(
                 ws_tx.send(Message::Text(status.into())).await?;
             }
 
-            Some(msg) = ws_rx.next() => {
+            Some(result) = jobs.join_next(), if !jobs.is_empty() => {
+                let response = result?;
+                ws_tx.send(Message::Text(response.into())).await?;
+            }
+
+            incoming = ws_rx.next() => {
+                let Some(msg) = incoming else { return Ok(()) };
                 let msg = msg?;
                 if let Message::Text(text) = msg {
-                    if let Some(response) = handle_request(&text, id, local, &state).await {
+                    if let Some(response) = handle_request(&text, id, local, &state, &mut jobs).await {
                         ws_tx.send(Message::Text(response.into())).await?;
                     }
                 } else if msg.is_close() {
@@ -795,22 +884,37 @@ fn start_update(
         return refuse("an update is already running");
     }
 
-    info!("[client:{}] Updating to v{} in {}", client_id, version, dir.display());
+    info!(
+        "[client:{}] Updating to v{} in {}",
+        client_id,
+        version,
+        dir.display()
+    );
     let state = state.clone();
     tokio::spawn(async move {
-        let _ = state.update_events.send(update_status("running", &version, None));
+        let _ = state
+            .update_events
+            .send(update_status("running", &version, None));
         match crate::self_update::install(&dir, &version).await {
             Ok(()) => {
-                info!("[update] Installed v{}; asking the mpv script to restart the server", version);
-                let _ = state.update_events.send(update_status("installed", &version, None));
+                info!(
+                    "[update] Installed v{}; asking the mpv script to restart the server",
+                    version
+                );
+                let _ = state
+                    .update_events
+                    .send(update_status("installed", &version, None));
                 // Give the message a moment to reach the pages before the server goes away.
                 tokio::time::sleep(Duration::from_millis(500)).await;
-                let cmd = serde_json::json!({ "command": ["script-message", "restart-subtitleminer"] });
+                let cmd =
+                    serde_json::json!({ "command": ["script-message", "restart-subtitleminer"] });
                 let _ = state.mpv_commands.send(format!("{}\n", cmd)).await;
             }
             Err(e) => {
                 warn!("[update] Failed: {}", e);
-                let _ = state.update_events.send(update_status("error", &version, Some(&e)));
+                let _ = state
+                    .update_events
+                    .send(update_status("error", &version, Some(&e)));
             }
         }
         state.updating.store(false, Ordering::SeqCst);
@@ -823,8 +927,19 @@ async fn handle_request(
     client_id: u64,
     local: bool,
     state: &Arc<SharedState>,
+    jobs: &mut JoinSet<String>,
 ) -> Option<String> {
-    let request: ProtocolRequest = serde_json::from_str(text).ok()?;
+    let payload: serde_json::Value = serde_json::from_str(text).ok()?;
+    let request_id = payload["request_id"].clone();
+    let error = |reason: &str| {
+        serde_json::json!({
+            "type":"media_error", "request_id":request_id, "error":reason
+        })
+        .to_string()
+    };
+    let Ok(request) = serde_json::from_value::<ProtocolRequest>(payload) else {
+        return Some(error("invalid request"));
+    };
 
     match request {
         ProtocolRequest::Update { version } => start_update(client_id, local, version, state),
@@ -837,7 +952,11 @@ async fn handle_request(
             let raised = tokio::task::spawn_blocking(crate::anki_window::bring_anki_to_front)
                 .await
                 .unwrap_or(false);
-            debug!("[client:{}] Focus Anki: {}", client_id, if raised { "raised" } else { "no window" });
+            debug!(
+                "[client:{}] Focus Anki: {}",
+                client_id,
+                if raised { "raised" } else { "no window" }
+            );
             None
         }
         ProtocolRequest::TogglePause => {
@@ -861,6 +980,79 @@ async fn handle_request(
             let _ = state.mpv_commands.try_send(format!("{}\n", cmd));
             None
         }
+        media => {
+            let Ok(queue_slot) = state.media_queue.clone().try_acquire_owned() else {
+                return Some(error("media queue full, try again"));
+            };
+            if jobs.len() >= 16 {
+                return Some(error("too many pending requests"));
+            }
+            let state = state.clone();
+            jobs.spawn(async move {
+                let _queue_slot = queue_slot;
+                let mut reply = media_reply(media, &state).await;
+                reply["request_id"] = request_id;
+                reply.to_string()
+            });
+            None
+        }
+    }
+}
+
+async fn media_reply(request: ProtocolRequest, state: &SharedState) -> serde_json::Value {
+    let history = state.subtitles.read().await;
+    let Some((mut reply, job)) = prepare_media(request, &history) else {
+        return serde_json::json!({"type":"media_error","error":"subtitle unavailable or invalid range"});
+    };
+    drop(history);
+    let result = match timeout(Duration::from_secs(30), state.media_slots.acquire()).await {
+        Ok(Ok(_slot)) => job.execute().await,
+        _ => Err("media queue timed out"),
+    };
+    match result {
+        Ok(data) => reply["data"] = data.into(),
+        Err(reason) => {
+            reply["data"] = serde_json::Value::Null;
+            reply["error"] = reason.into();
+        }
+    }
+    reply
+}
+
+fn prepare_media(
+    request: ProtocolRequest,
+    history: &BTreeMap<u64, Subtitle>,
+) -> Option<(serde_json::Value, FfmpegRequest)> {
+    let span = |id, end_id| {
+        let mut start = history.get(&id)?.clone();
+        let end = history.get(&end_id)?;
+        if start.media_path != end.media_path || end.sub_end <= start.sub_start {
+            return None;
+        }
+        start.sub_end = end.sub_end;
+        Some(start)
+    };
+    Some(match request {
+        ProtocolRequest::Thumbnail {
+            id,
+            end_id,
+            image_config,
+        } => {
+            let sub = span(id, end_id.unwrap_or(id))?;
+            (
+                serde_json::json!({"type":"thumbnail","id":id,"end_id":end_id}),
+                FfmpegRequest::thumbnail(&sub, image_config),
+            )
+        }
+        ProtocolRequest::Audio {
+            id,
+            offset_start,
+            offset_end,
+            audio_config,
+        } => (
+            serde_json::json!({"type":"audio","id":id}),
+            FfmpegRequest::audio(history.get(&id)?, offset_start, offset_end, audio_config),
+        ),
         ProtocolRequest::AudioRange {
             start_id,
             end_id,
@@ -868,107 +1060,131 @@ async fn handle_request(
             offset_end,
             audio_config,
         } => {
-            let store = state.subtitles.read().await;
-            let start = store.get(&start_id)?;
-            let end = store.get(&end_id)?;
-            let ffmpeg_req = FfmpegRequest::audio_range(
-                start.sub_start,
-                end.sub_end,
-                &start.media_path,
-                start.aid,
-                offset_start,
-                offset_end,
-                audio_config,
-            );
-            drop(store);
-
-            info!(
-                "[client:{}] Requesting audio_range from subtitle {} to {}",
-                client_id, start_id, end_id
-            );
-
-            let data = tokio::task::spawn_blocking(move || ffmpeg_req.execute())
-                .await
-                .ok()?;
-
-            Some(
-                serde_json::json!({
-                    "type": "audio_range",
-                    "start_id": start_id,
-                    "end_id": end_id,
-                    "data": data,
-                })
-                .to_string(),
+            let sub = span(start_id, end_id)?;
+            (
+                serde_json::json!({"type":"audio_range","start_id":start_id,"end_id":end_id}),
+                FfmpegRequest::audio(&sub, offset_start, offset_end, audio_config),
             )
         }
-        _ => {
-            let (subtitle_id, media_type, ffmpeg_req) = match request {
-                ProtocolRequest::Thumbnail { id, end_id, image_config } => {
-                    let store = state.subtitles.read().await;
-                    let mut sub = store.get(&id)?.clone();
-                    if let Some(eid) = end_id
-                        && let Some(end_sub) = store.get(&eid) {
-                            sub.sub_end = end_sub.sub_end;
-                        }
-                    drop(store);
-                    (
-                        id,
-                        "thumbnail",
-                        FfmpegRequest::thumbnail(&sub, image_config),
-                    )
-                }
-                ProtocolRequest::Audio {
-                    id,
-                    offset_start,
-                    offset_end,
-                    audio_config,
-                } => {
-                    let store = state.subtitles.read().await;
-                    let sub = store.get(&id)?.clone();
-                    drop(store);
-                    (
-                        id,
-                        "audio",
-                        FfmpegRequest::audio(&sub, offset_start, offset_end, audio_config),
-                    )
-                }
-                _ => unreachable!(),
-            };
-
-            info!(
-                "[client:{}] Requesting {} for subtitle {}",
-                client_id, media_type, subtitle_id
-            );
-
-            let req_type = media_type.to_string();
-            let data = tokio::task::spawn_blocking(move || ffmpeg_req.execute())
-                .await
-                .ok()?;
-
-            if data.is_some() {
-                debug!("[media] {} ready for subtitle {}", req_type, subtitle_id);
-            } else {
-                warn!(
-                    "[media] Failed to generate {} for subtitle {}",
-                    req_type, subtitle_id
-                );
-            }
-
-            Some(
-                serde_json::json!({
-                    "type": req_type,
-                    "id": subtitle_id,
-                    "data": data,
-                })
-                .to_string(),
-            )
-        }
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(id: u64) -> Subtitle {
+        Subtitle {
+            id,
+            text: format!("line {id}"),
+            sub_start: id as f64,
+            sub_end: id as f64 + 1.0,
+            track: SubtitleTrack::Primary,
+            media_path: "test.mkv".into(),
+            aid: 1,
+            style: String::new(),
+            name: String::new(),
+        }
+    }
+
+    #[test]
+    fn range_thumbnail_requires_both_endpoints_and_echoes_them() {
+        let request = || ProtocolRequest::Thumbnail {
+            id: 1,
+            end_id: Some(3),
+            image_config: None,
+        };
+        let mut history = BTreeMap::from([(1, line(1))]);
+        assert!(prepare_media(request(), &history).is_none());
+        history.insert(3, line(3));
+        let (reply, _) = prepare_media(request(), &history).unwrap();
+        assert_eq!(
+            reply,
+            serde_json::json!({"type":"thumbnail","id":1,"end_id":3})
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_media_allows_controls_replay_and_disconnect() {
+        timeout(Duration::from_secs(5), async {
+            let (commands, mut command_rx) = mpsc::channel(2);
+            let state = SharedState::new(
+                commands,
+                ServerInfo {
+                    page_path: PathBuf::new(),
+                    ffmpeg_version: None,
+                    install_dir: None,
+                },
+            );
+            let _hold = state.media_slots.acquire_many(2).await.unwrap();
+            state.subtitles.write().await.insert(1, line(1));
+            let (events, rx) = broadcast::channel(2);
+            let (playback, playback_rx) = watch::channel(Playback::default());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let task = tokio::spawn(handle_client(
+                stream,
+                1,
+                true,
+                state.clone(),
+                rx,
+                playback_rx,
+                1,
+            ));
+            let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", client)
+                .await
+                .unwrap();
+            for _ in 0..3 {
+                ws.next().await.unwrap().unwrap();
+            }
+            for request in [
+                r#"{"request":"audio","id":1,"request_id":7}"#,
+                r#"{"request":"toggle_pause"}"#,
+                r#"{"request":"thumbnail","id":99,"request_id":8}"#,
+            ] {
+                ws.send(Message::Text(request.into())).await.unwrap();
+            }
+            assert!(command_rx.recv().await.unwrap().contains("pause"));
+            let error: serde_json::Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(error["request_id"], 8);
+            assert!(error["error"].is_string());
+
+            // No yield during the burst, so the two-entry broadcast buffer must overflow.
+            let mut history = state.subtitles.write().await;
+            for id in 2..=6 {
+                history.insert(id, line(id));
+                assert!(events.send(SubtitleEvent::New(line(id))).is_ok());
+            }
+            drop(history);
+            playback.send_modify(|p| p.time = Some(6.0));
+            let mut ids = Vec::new();
+            let mut lagged = false;
+            let mut moved = false;
+            while ids.last() != Some(&6) || !moved {
+                let msg = ws.next().await.unwrap().unwrap();
+                let data: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                match data["type"].as_str().unwrap() {
+                    "lagged" => lagged = true,
+                    "subtitle" => ids.push(data["id"].as_u64().unwrap()),
+                    "playback" => moved = data["time"] == 6.0,
+                    "tracks" => (),
+                    other => panic!("unexpected {other}"),
+                }
+            }
+            assert!(lagged);
+            assert_eq!(ids, vec![2, 3, 4, 5, 6]);
+            drop(ws);
+            let _ = task.await.unwrap();
+            let _all = state.media_queue.acquire_many(16).await.unwrap();
+        })
+        .await
+        .expect("client loop stalled");
+    }
 
     #[test]
     fn ass_time_parses_h_mm_ss_cc() {
@@ -1037,7 +1253,13 @@ mod tests {
     }
 
     fn key(text: &str) -> SubtitleKey {
-        (SubtitleTrack::Primary, 0, "Default".to_string(), String::new(), text.to_string())
+        (
+            SubtitleTrack::Primary,
+            0,
+            "Default".to_string(),
+            String::new(),
+            text.to_string(),
+        )
     }
 
     #[test]
