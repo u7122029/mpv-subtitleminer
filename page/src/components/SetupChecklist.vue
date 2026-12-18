@@ -5,6 +5,7 @@
   import type { LatestRelease, UpdatePhase } from '../services/updates'
   import { compareVersions, INSTALL_DOCS_URL, RELEASES_URL } from '../services/updates'
   import type { ServerInfo } from '../types/server'
+  import { styleLabel, type InstalledStyle } from '../services/noteTypes'
 
   const props = defineProps<{
     /** WebSocket status to the mpv server(s). */
@@ -18,8 +19,7 @@
     /** Note types Anki has; used to tell whether the bundled ones are installed. */
     modelNames: string[]
     bundledNoteTypes: string[]
-    /** Card style version of each installed bundled note type (null: from before versions). */
-    installedStyleVersions: Record<string, number | null>
+    installedStyleVersions: Record<string, InstalledStyle>
     /** Card style version this page would install. */
     bundledStyleVersion: number
     installingNoteTypes: boolean
@@ -60,11 +60,13 @@
     props.bundledNoteTypes.filter((name) => !props.modelNames.includes(name)),
   )
 
-  /** Installed bundled note types whose card style is older than the bundled one. */
+  const needsRepair = computed(() =>
+    Object.values(props.installedStyleVersions).includes('partial'),
+  )
   const noteTypesOutdated = computed(() =>
     Object.entries(props.installedStyleVersions)
-      .filter(([, version]) => version === null || version < props.bundledStyleVersion)
-      .map(([name, version]) => `${name} ${version === null ? 'unversioned' : `v${version}`}`),
+      .filter(([, version]) => typeof version !== 'number' || version < props.bundledStyleVersion)
+      .map(([name, version]) => `${name} · ${styleLabel(version)}`),
   )
 
   const updateAvailable = computed(
@@ -259,13 +261,16 @@
         state: 'off',
         detail: 'Optional; needs AnkiConnect',
       })
-    } else if (noteTypesMissing.value.length === 0 && noteTypesOutdated.value.length > 0) {
+    } else if (noteTypesOutdated.value.length > 0) {
       list.push({
         id: 'notetypes',
         title: 'Subminer note types',
         state: 'warn',
-        detail: `Card style v${props.bundledStyleVersion} available (installed: ${noteTypesOutdated.value.join(', ')})`,
-        help: 'Update installs the newer card templates and styling; your cards pick them up straight away.',
+        detail: [
+          ...noteTypesOutdated.value,
+          ...noteTypesMissing.value.map((n) => n + ' · missing'),
+        ].join(', '),
+        help: 'Review the affected templates, missing fields and audio conversions before confirming.',
       })
     } else if (noteTypesMissing.value.length === 0) {
       const versions = [...new Set(Object.values(props.installedStyleVersions))]
@@ -359,7 +364,13 @@
             @click="emit('installNoteTypes')"
           >
             {{
-              installingNoteTypes ? 'Installing…' : noteTypesMissing.length ? 'Install' : 'Update'
+              installingNoteTypes
+                ? 'Installing…'
+                : needsRepair
+                  ? 'Repair style'
+                  : noteTypesMissing.length
+                    ? 'Install'
+                    : 'Update'
             }}
           </button>
         </div>

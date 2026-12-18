@@ -6,8 +6,8 @@
  *
  * - With one: example #1 lives in the main sentence / translation / audio / image
  *   fields, and every further example is a `<div class="ex">` block in the extra field.
- * - Without one: every field holds all examples in order, separated by `<br>` (text and
- *   images) or a space (audio), so example #n is the n-th part of each field.
+ * - Without one: fields use aligned <br> slots, including empty positions.
+ *   Older audio fields can also contain a sequence of sound tags.
  */
 
 // Shared with the note-type installer, which converts examples saved before players were used.
@@ -106,41 +106,93 @@ export function readExamples(get: FieldGetter, names: ExampleFieldNames): CardEx
     return extras.length > 0 || exampleHasContent(main) ? [main, ...extras] : []
   }
 
-  const sentenceLines = lines(value(sentenceField))
-  const translationLines = lines(value(secondaryField))
-  const audio = sounds(value(audioField))
-  const imgs = images(value(imageField))
-  const count =
-    sentenceLines.length > 0
-      ? sentenceLines.length
-      : Math.max(translationLines.length, audio.length, imgs.length)
+  const { columns, count, issue } = alignedFields(get, names)
+  if (issue) return []
   return Array.from({ length: count }, (_, i) => ({
-    sentence: sentenceLines[i] ?? '',
-    translation: translationLines[i] ?? '',
-    audio: audio[i] ? [audio[i]] : [],
-    images: imgs[i] ? [imgs[i]] : [],
+    sentence: columns.sentence[i] ?? '',
+    translation: columns.translation[i] ?? '',
+    audio: sounds(columns.audio[i] ?? ''),
+    images: images(columns.image[i] ?? ''),
   }))
 }
 
-/** Replace the `index`-th match of `re` in `html` (append it if there are fewer). */
-function replaceNth(html: string, re: RegExp, index: number, value: string, sep: string): string {
-  let i = 0
-  let found = false
-  const result = html.replace(re, (match) => {
-    if (i++ !== index) return match
-    found = true
-    return value
-  })
-  if (found) return result
-  return hasContent(html) ? html + sep + value : value
+// An empty field has no constraints. A populated field must account for every
+// position, including missing translations and media between other examples.
+function alignedFields(get: FieldGetter, names: ExampleFieldNames) {
+  const slots = (field: string, media?: RegExp) => {
+    const raw = field ? get(field) : ''
+    if (!hasContent(raw)) return []
+    if (media && !BR_RE.test(raw) && !hasContent(raw.replace(media, ''))) {
+      const tags = raw.match(media) ?? []
+      if (tags.length > 1) return tags
+    }
+    return lines(raw).map((part) => (hasContent(part) ? part : ''))
+  }
+  const columns = {
+    sentence: slots(names.sentenceField),
+    translation: slots(names.secondaryField),
+    audio: slots(names.audioField, SOUND_RE),
+    image: slots(names.imageField, IMG_RE),
+  }
+  const fields = {
+    sentence: names.sentenceField,
+    translation: names.secondaryField,
+    audio: names.audioField,
+    image: names.imageField,
+  }
+  const keys = Object.keys(columns) as (keyof NewExample)[]
+  const count = Math.max(...keys.map((k) => columns[k].length))
+  const short = keys.find((k) => columns[k].length && columns[k].length !== count)
+  const issue = short
+    ? `${fields[short]} has ${columns[short].length} of ${count} example slots. Add blank lines for missing values in Anki before editing.`
+    : ''
+  return { columns, fields, keys, count, issue }
 }
 
-/** Set line `index` of a `<br>`-separated field, padding with empty lines if needed. */
-function replaceLine(html: string, index: number, value: string): string {
-  const parts = lines(html)
-  while (parts.length <= index) parts.push('')
-  parts[index] = value
-  return parts.join('<br>')
+export function alignmentIssue(get: FieldGetter, names: ExampleFieldNames): string {
+  return names.extraExamplesField ? '' : alignedFields(get, names).issue
+}
+
+function editAligned(
+  get: FieldGetter,
+  names: ExampleFieldNames,
+  position: number | 'append',
+  ex?: NewExample,
+) {
+  const { columns, fields, keys, count, issue } = alignedFields(get, names)
+  if (issue) throw new Error(issue)
+  const append = position === 'append'
+  const index = append ? count : position
+  if (index < 0 || (!append && index >= count)) throw new Error('Example no longer on card')
+  const updates: Record<string, string> = {}
+  if (append && !keys.some((k) => fields[k] && ex?.[k])) return updates
+  for (const key of keys) {
+    const field = fields[key]
+    if (!field) continue
+    const parts = columns[key]
+    if (!parts.length && !ex?.[key]) continue
+    if (!ex) parts.splice(index, 1)
+    else {
+      if (!append && !ex[key] && (key === 'audio' || key === 'image')) continue
+      while (parts.length < index) parts.push('')
+      parts[index] = ex[key]
+    }
+    updates[field] = parts.some(Boolean) ? parts.map((v) => v || '&nbsp;').join('<br>') : ''
+  }
+  return updates
+}
+
+export function appendExample(
+  get: FieldGetter,
+  names: ExampleFieldNames,
+  ex: NewExample,
+): Record<string, string> {
+  const extra = names.extraExamplesField
+  if (extra) {
+    const block = exampleBlock(ex)
+    return block ? { [extra]: get(extra) + block } : {}
+  }
+  return editAligned(get, names, 'append', ex)
 }
 
 /**
@@ -149,8 +201,7 @@ function replaceLine(html: string, index: number, value: string): string {
  *
  * The example's sentence and translation are replaced outright (a missing translation
  * clears the old one). Its audio and screenshot are replaced when new ones are given;
- * otherwise the old ones stay, since removing them would shift the media of later
- * examples in the single-field layout.
+ * otherwise the old ones stay.
  */
 export function overwriteExample(
   get: FieldGetter,
@@ -186,41 +237,7 @@ export function overwriteExample(
     return updates
   }
 
-  if (sentenceField) updates[sentenceField] = replaceLine(get(sentenceField), index, ex.sentence)
-  if (secondaryField) {
-    updates[secondaryField] = replaceLine(get(secondaryField), index, ex.translation)
-  }
-  if (audioField && ex.audio) {
-    updates[audioField] = replaceNth(get(audioField), SOUND_RE, index, ex.audio, ' ')
-  }
-  if (imageField && ex.image) {
-    updates[imageField] = replaceNth(get(imageField), IMG_RE, index, ex.image, '<br>')
-  }
-  return updates
-}
-
-/** Remove line `index` of a `<br>`-separated field. */
-function removeLine(html: string, index: number): string {
-  const parts = lines(html)
-  if (index >= parts.length) return html
-  parts.splice(index, 1)
-  return parts.join('<br>')
-}
-
-/**
- * Remove the `index`-th match of `re` in `html`, together with one separator next to it
- * (`sep` matches a separator at the start of a string, `sepEnd` at the end).
- */
-function removeNth(html: string, re: RegExp, index: number, sep: RegExp, sepEnd: RegExp): string {
-  const match = Array.from(html.matchAll(re))[index]
-  if (match?.index === undefined) return html
-  let start = match.index
-  let end = start + match[0].length
-  const after = sep.exec(html.slice(end))
-  const before = sepEnd.exec(html.slice(0, start))
-  if (after) end += after[0].length
-  else if (before) start -= before[0].length
-  return html.slice(0, start) + html.slice(end)
+  return editAligned(get, names, index, ex)
 }
 
 /** `<audio src="x">` players → `[sound:x]`, the form the main audio field uses. */
@@ -250,51 +267,35 @@ export function deleteExample(
   const { sentenceField, secondaryField, audioField, imageField, extraExamplesField } = names
   const updates: Record<string, string> = {}
   const missing = () => new Error(`Example #${index + 1} is no longer on the card`)
+  if (!extraExamplesField) return editAligned(get, names, index)
   if (index < 0 || index >= readExamples(get, names).length) throw missing()
 
-  if (extraExamplesField) {
-    const body = parseHtml(get(extraExamplesField))
-    const blocks = exampleBlocks(body)
+  // The remaining layout uses separate example blocks.
+  const body = parseHtml(get(extraExamplesField))
+  const blocks = exampleBlocks(body)
 
-    if (index > 0) {
-      const block = blocks[index - 1]
-      if (!block) throw missing()
-      block.remove()
-      updates[extraExamplesField] = body.innerHTML.trim()
-      return updates
-    }
-
-    // Example #1: promote the first extra example into the main fields, or clear them.
-    const next = blocks[0]
-    const media = next?.querySelector('.ex-media')?.innerHTML ?? ''
-    if (sentenceField) {
-      updates[sentenceField] = next?.querySelector('.ex-sentence')?.innerHTML ?? ''
-    }
-    if (secondaryField) {
-      updates[secondaryField] = next?.querySelector('.ex-translation')?.innerHTML ?? ''
-    }
-    if (audioField) updates[audioField] = playersToSounds(audioTags(media))
-    if (imageField) updates[imageField] = images(media).join('')
-    if (next) {
-      next.remove()
-      updates[extraExamplesField] = body.innerHTML.trim()
-    }
+  if (index > 0) {
+    const block = blocks[index - 1]
+    if (!block) throw missing()
+    block.remove()
+    updates[extraExamplesField] = body.innerHTML.trim()
     return updates
   }
 
-  if (sentenceField) updates[sentenceField] = removeLine(get(sentenceField), index)
-  if (secondaryField) updates[secondaryField] = removeLine(get(secondaryField), index)
-  if (audioField) {
-    updates[audioField] = removeNth(get(audioField), SOUND_RE, index, /^\s+/, /\s+$/)
+  // Example #1: promote the first extra example into the main fields, or clear them.
+  const next = blocks[0]
+  const media = next?.querySelector('.ex-media')?.innerHTML ?? ''
+  if (sentenceField) {
+    updates[sentenceField] = next?.querySelector('.ex-sentence')?.innerHTML ?? ''
   }
-  if (imageField) {
-    updates[imageField] = removeNth(
-      get(imageField),
-      IMG_RE,
-      index,
-      /^\s*<br\s*\/?>/i,
-      /<br\s*\/?>\s*$/i,
-    )
+  if (secondaryField) {
+    updates[secondaryField] = next?.querySelector('.ex-translation')?.innerHTML ?? ''
+  }
+  if (audioField) updates[audioField] = playersToSounds(audioTags(media))
+  if (imageField) updates[imageField] = images(media).join('')
+  if (next) {
+    next.remove()
+    updates[extraExamplesField] = body.innerHTML.trim()
   }
   return updates
 }

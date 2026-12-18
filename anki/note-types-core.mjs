@@ -49,25 +49,82 @@ export function soundToPlayer(html) {
   });
 }
 
-/** Converts `[sound:…]` to players in `field` of every note of `modelName`. */
-async function convertSoundsToPlayers(invoke, modelName, field) {
-  const ids = await invoke("findNotes", {
-    query: `"note:${modelName}" "${field}:*[sound:*"`,
-  });
-  let converted = 0;
-  for (let i = 0; i < ids.length; i += 100) {
-    const notes = await invoke("notesInfo", { notes: ids.slice(i, i + 100) });
-    for (const note of notes) {
-      const value = note.fields[field]?.value ?? "";
+// Never infer ownership from the order in which Anki returns templates.
+export function templateName(templates, configured) {
+  if (Object.hasOwn(templates, configured)) return configured;
+  const marked = Object.keys(templates).filter(
+    (name) => styleVersionIn(templates[name].Back) !== null,
+  );
+  return marked.length === 1 ? marked[0] : null;
+}
+
+export function installedStyle(templates, configured, css) {
+  const name = templateName(templates, configured);
+  if (!name) return "ambiguous";
+  const back = styleVersionIn(templates[name].Back);
+  const stamp = /card style v(\d+)\b/i.exec(css ?? "");
+  const style = stamp ? Number(stamp[1]) : null;
+  return back === style ? back : "partial";
+}
+
+async function planUpdate(invoke, nt, choose) {
+  const params = { modelName: nt.name };
+  const templates = await invoke("modelTemplates", params);
+  const candidates = Object.keys(templates);
+  let name = templateName(templates, nt.cardName);
+  if (!name) {
+    if (!candidates.length) throw new Error(`No card templates for ${nt.name}`);
+    const answer = await choose(
+      `Choose the template to replace in ${nt.name}. Enter its number.\n` +
+        candidates.map((n, i) => `${i + 1}. ${n}`).join("\n"),
+    );
+    if (!answer) return null;
+    name = candidates[Number(answer) - 1];
+    if (!name) throw new Error("Invalid template number. No changes made.");
+  }
+  const have = await invoke("modelFieldNames", params);
+  const missing = nt.fields.filter((f) => !have.includes(f));
+  const conversions = [];
+  for (const field of nt.playerAudioFields ?? []) {
+    if (!have.includes(field)) continue;
+    const ids = await invoke("findNotes", {
+      query: `"note:${nt.name}" "${field}:*[sound:*"`,
+    });
+    for (let i = 0; i < ids.length; i += 100) {
+      const notes = await invoke("notesInfo", { notes: ids.slice(i, i + 100) });
+      for (const note of notes) {
+        const value = note.fields?.[field]?.value ?? "";
+        if (soundToPlayer(value) !== value)
+          conversions.push({ id: note.noteId, field });
+      }
+    }
+  }
+  return { name, template: templates[name], have, missing, conversions };
+}
+
+async function convertSounds(invoke, model, conversions) {
+  let completed = 0;
+  try {
+    for (const { id, field } of conversions) {
+      // Re-read just before writing so edits made during confirmation survive.
+      const [note] = await invoke("notesInfo", { notes: [id] });
+      const value = note?.fields?.[field]?.value;
+      if (value === undefined || (note.modelName && note.modelName !== model))
+        throw new Error(`Note ${id} changed or disappeared`);
       const next = soundToPlayer(value);
       if (next === value) continue;
       await invoke("updateNoteFields", {
-        note: { id: note.noteId, fields: { [field]: next } },
+        note: { id, fields: { [field]: next } },
       });
-      converted++;
+      completed++;
     }
+  } catch (err) {
+    throw new Error(
+      `${model} audio conversion stopped. ${completed} of ${conversions.length} updates confirmed. Check Anki before retrying. ${err.message}`,
+      { cause: err },
+    );
   }
-  return converted;
+  return completed;
 }
 
 /**
@@ -76,12 +133,16 @@ async function convertSoundsToPlayers(invoke, modelName, field) {
  * @param {(name: string) => Promise<string> | string} deps.read  reads a file in anki/
  * @param {{ css: string, noteTypes: Array<{ name: string, fields: string[], cardName: string, front: string, back: string }> }} deps.definitions  note-types.json
  * @param {(message: string) => void} [deps.log]
+ * @param {(message:string)=>Promise<string|null>|string|null} deps.choose
+ * @param {(message:string)=>Promise<boolean>|boolean} deps.confirm
  * @returns {Promise<string[]>} what was done, one line per change
  */
 export async function installNoteTypes({
   invoke,
   read,
   definitions,
+  choose,
+  confirm,
   log = () => {},
 }) {
   const done = [];
@@ -96,17 +157,48 @@ export async function installNoteTypes({
 
   const css = stamp(await read(definitions.css));
   const existing = await invoke("modelNames");
-
+  const plans = [];
+  const summary = [];
   for (const nt of definitions.noteTypes) {
     const template = {
       Front: stamp(await read(nt.front)),
       Back: stamp(await read(nt.back)),
     };
+    const update = existing.includes(nt.name);
+    const plan = update ? await planUpdate(invoke, nt, choose) : null;
+    if (update && !plan) return [];
+    plans.push({ nt, template, plan });
+    if (!plan) summary.push(`Create ${nt.name}.`);
+    else {
+      summary.push(`${nt.name} — replace “${plan.name}” and shared styling.`);
+      if (plan.missing.length)
+        summary.push(`Add fields — ${plan.missing.join(", ")}.`);
+      for (const field of nt.playerAudioFields ?? []) {
+        const count = plan.conversions.filter((c) => c.field === field).length;
+        summary.push(
+          `Convert legacy sound tags to audio players in ${field} on ${count} existing note(s).`,
+        );
+      }
+    }
+  }
+  if (
+    !(await confirm([`Install card style v${version}?`, ...summary].join("\n")))
+  )
+    return [];
 
-    if (existing.includes(nt.name)) {
+  for (const { nt, template, plan } of plans) {
+    if (plan) {
+      const installed = await invoke("modelTemplates", { modelName: nt.name });
+      const current = installed[plan.name];
+      if (
+        !current ||
+        current.Front !== plan.template.Front ||
+        current.Back !== plan.template.Back
+      )
+        throw new Error(`${nt.name} template changed. Review and retry.`);
       // Add fields introduced since the note type was created, before the templates that
       // reference them (Anki rejects templates naming unknown fields).
-      const have = await invoke("modelFieldNames", { modelName: nt.name });
+      const have = plan.have;
       for (const [index, field] of nt.fields.entries()) {
         if (have.includes(field)) continue;
         const at = Math.min(index, have.length);
@@ -119,29 +211,35 @@ export async function installNoteTypes({
         report(`Added field "${field}" to "${nt.name}"`);
       }
 
-      const installed = await invoke("modelTemplates", { modelName: nt.name });
-      const [cardName] = Object.keys(installed);
-      const before = cardName ? styleVersionIn(installed[cardName].Back) : null;
+      const cardName = plan.name;
+      const before = styleVersionIn(current.Back);
       await invoke("updateModelTemplates", {
         model: {
           name: nt.name,
-          templates: { [cardName ?? nt.cardName]: template },
+          templates: { [cardName]: template },
         },
       });
-      await invoke("updateModelStyling", { model: { name: nt.name, css } });
+      try {
+        await invoke("updateModelStyling", { model: { name: nt.name, css } });
+      } catch (err) {
+        throw new Error(
+          `${nt.name} template updated but CSS update unconfirmed. Run the installer again to repair the style. ${err.message}`,
+          { cause: err },
+        );
+      }
       report(
         before === version
           ? `Reinstalled card style v${version} of "${nt.name}"`
           : `Updated "${nt.name}" from ${describeStyle(before)} to card style v${version}`,
       );
 
-      for (const field of nt.playerAudioFields ?? []) {
-        const converted = await convertSoundsToPlayers(invoke, nt.name, field);
-        if (converted > 0) {
-          report(
-            `Changed the ${field} audio of ${converted} "${nt.name}" note(s) to players`,
-          );
-        }
+      if (plan.conversions.length) {
+        const converted = await convertSounds(
+          invoke,
+          nt.name,
+          plan.conversions,
+        );
+        report(`Converted legacy audio on ${converted} "${nt.name}" note(s)`);
       }
     } else {
       await invoke("createModel", {

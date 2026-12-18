@@ -2,6 +2,7 @@
   // One line under a note-type picker pointing at the bundled note type made for that
   // workflow: a link to its docs, and a button to install it or switch to it.
   import { computed } from 'vue'
+  import { styleLabel, type InstalledStyle } from '../services/noteTypes'
 
   const props = defineProps<{
     name: string
@@ -9,8 +10,7 @@
     /** Text of the second docs link, e.g. "fields and Yomitan setup". */
     docsLabel: string
     installed: boolean
-    /** Card style version installed in Anki: null if from before versions, undefined if unknown. */
-    styleVersion?: number | null
+    styleVersion?: InstalledStyle
     /** Card style version the page would install. */
     bundledStyleVersion: number
     selected: boolean
@@ -23,7 +23,7 @@
     () =>
       props.installed &&
       props.styleVersion !== undefined &&
-      (props.styleVersion === null || props.styleVersion < props.bundledStyleVersion),
+      (typeof props.styleVersion !== 'number' || props.styleVersion < props.bundledStyleVersion),
   )
 </script>
 
@@ -45,10 +45,16 @@
       <button
         type="button"
         :disabled="installing"
-        :title="`Installed: ${styleVersion === null ? 'an unversioned style' : `card style v${styleVersion}`}. Updates the card templates and styling.`"
+        :title="styleLabel(styleVersion ?? null)"
         @click="emit('install')"
       >
-        {{ installing ? 'Updating…' : `Update card style to v${bundledStyleVersion}` }}
+        {{
+          installing
+            ? 'Updating…'
+            : styleVersion === 'partial'
+              ? 'Repair card style'
+              : `Update card style to v${bundledStyleVersion}`
+        }}
       </button>
     </template>
     <template v-if="!installed">
