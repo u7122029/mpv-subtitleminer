@@ -1,18 +1,16 @@
 // The page's cache of encoded screenshots and audio clips, kept to a size budget.
 //
-// Entries are base64 text, which can add up quickly (an animated screenshot can be several
-// megabytes), so the least recently used ones are dropped once the cache holds more than
-// `maxChars` characters. The newest entry is always kept, however large.
-
-export class MediaCache<T extends { data: string }> {
+// Evict the least recently used blobs first. Keep the newest entry even
+// if a single large animation exceeds the budget.
+export class MediaCache<T extends { data: Blob }> {
   private entries = new Map<string, T>()
-  private chars = 0
-  private readonly maxChars: number
+  private bytes = 0
+  private readonly maxBytes: number
   private readonly onRemove?: (key: string, value: T) => void
 
   /** `onRemove` is called for each entry removed, whether evicted, deleted or cleared. */
-  constructor(maxChars: number, onRemove?: (key: string, value: T) => void) {
-    this.maxChars = maxChars
+  constructor(maxBytes: number, onRemove?: (key: string, value: T) => void) {
+    this.maxBytes = maxBytes
     this.onRemove = onRemove
   }
 
@@ -20,8 +18,8 @@ export class MediaCache<T extends { data: string }> {
     return this.entries.size
   }
 
-  get totalChars(): number {
-    return this.chars
+  get totalBytes(): number {
+    return this.bytes
   }
 
   /** The entry for `key`, marking it most recently used. */
@@ -37,9 +35,9 @@ export class MediaCache<T extends { data: string }> {
   set(key: string, value: T): void {
     this.delete(key)
     this.entries.set(key, value)
-    this.chars += value.data.length
+    this.bytes += value.data.size
     for (const [oldest] of this.entries) {
-      if (this.chars <= this.maxChars || oldest === key) break
+      if (this.bytes <= this.maxBytes || oldest === key) break
       this.delete(oldest)
     }
   }
@@ -48,7 +46,7 @@ export class MediaCache<T extends { data: string }> {
     const value = this.entries.get(key)
     if (value === undefined) return
     this.entries.delete(key)
-    this.chars -= value.data.length
+    this.bytes -= value.data.size
     this.onRemove?.(key, value)
   }
 

@@ -2,6 +2,7 @@ export interface MediaSettings {
   audioOffsetStart: number
   audioOffsetEnd: number
   imageFormat: 'webp' | 'jpeg' | 'avif'
+  imageCapture: 'midpoint' | 'video' | 'subtitles'
   imageQuality: number
   imageAnimated: boolean
   audioFormat: 'opus' | 'mp3'

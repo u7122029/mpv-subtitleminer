@@ -110,6 +110,7 @@
       audioOffsetStart: 0.25,
       audioOffsetEnd: 0.25,
       imageFormat: 'jpeg',
+      imageCapture: 'midpoint',
       imageQuality: 5,
       imageAnimated: false,
       audioFormat: 'mp3',
@@ -627,6 +628,7 @@
       localMedia.value.audioOffsetStart !== settings.value.media.audioOffsetStart ||
       localMedia.value.audioOffsetEnd !== settings.value.media.audioOffsetEnd ||
       localMedia.value.imageFormat !== settings.value.media.imageFormat ||
+      localMedia.value.imageCapture !== settings.value.media.imageCapture ||
       localMedia.value.imageQuality !== settings.value.media.imageQuality ||
       localMedia.value.imageAnimated !== settings.value.media.imageAnimated ||
       localMedia.value.audioFormat !== settings.value.media.audioFormat ||
@@ -674,10 +676,9 @@
   type SubtitleTrack = 'primary' | 'secondary'
 
   interface EncodedMedia {
-    data: string
+    data: Blob
     extension: string
-    mime: string
-    config: string
+    url?: string
   }
   interface SubtitleMessage {
     session: string
@@ -702,18 +703,16 @@
   const mediaRequests = useMediaRequests((payload, port) => ws.send(payload, port))
   const { loadingMedia } = mediaRequests
 
-  // Encoded media, by line (or line range) and encoding settings: previews, prefetches and
-  // sends all share it. Within a budget of base64 text, the least recently used goes
-  // first. A single line's entry is also shown on the line (its audio/screenshot buttons),
-  // so evicting it clears that too.
-  const MEDIA_CACHE_CHARS = 48_000_000
+  // Equivalent payload budget to the old 48 million base64 characters.
+  const MEDIA_CACHE_BYTES = 36_000_000
   type MediaKind = 'audio' | 'thumbnail'
   interface CachedMedia {
-    data: string
+    data: Blob
     media: EncodedMedia
     line?: { msg: SubtitleMessage; type: MediaKind }
   }
-  const mediaCache = new MediaCache<CachedMedia>(MEDIA_CACHE_CHARS, (_key, entry) => {
+  const mediaCache = new MediaCache<CachedMedia>(MEDIA_CACHE_BYTES, (_key, entry) => {
+    if (entry.media.url) URL.revokeObjectURL(entry.media.url)
     const line = entry.line
     if (line && line.msg[line.type]?.data === entry.media.data) line.msg[line.type] = undefined
   })
@@ -1278,9 +1277,7 @@
     const primary = lastOf(primaryMessages.value)
     const secondary = lastOf(secondaryMessages.value)
     const withThumb = lastOf(messages.value.filter((m) => m.thumbnail))
-    const imageSrc = withThumb?.thumbnail
-      ? `data:${withThumb.thumbnail.mime};base64,${withThumb.thumbnail.data}`
-      : PREVIEW_IMAGE_PLACEHOLDER
+    const imageSrc = withThumb?.thumbnail?.url ?? PREVIEW_IMAGE_PLACEHOLDER
     return {
       sentence:
         (primary && cleanSentence(primary.subtitle)) ||
@@ -1429,6 +1426,7 @@
     host,
     ports,
     retryDelay: 1000,
+    onBinary: (frame, port) => void mediaRequests.receiveBinary(frame, port),
     onMessage: (data: JsonValue, port: number) => {
       if (!isJsonObject(data)) return
       const type = data.type
@@ -1575,7 +1573,7 @@
     seekPending = null
     scrubTime = null
     previewSequence++
-    currentAudio.value?.pause()
+    stopAudio()
   }
   watch(activePort, resetPreview, { flush: 'sync' })
   watch(
@@ -1600,6 +1598,8 @@
 
   onBeforeUnmount(() => {
     mediaRequests.cancel('page closed')
+    resetPreview()
+    mediaCache.clear()
     ws.disconnect()
   })
 
@@ -2184,10 +2184,24 @@
     }
   }
 
-  const getImageParams = () => {
+  function currentFrame(msg: SubtitleMessage, end?: SubtitleMessage) {
+    const media = settings.value.media
+    if (
+      media.imageAdvanced ||
+      media.imageAnimated ||
+      media.imageFormat !== 'jpeg' ||
+      media.imageCapture === 'midpoint'
+    )
+      return null
+    const time = playback.get(msg.sourcePort)?.time
+    return time !== undefined && time >= msg.sub_start && time < (end ?? msg).sub_end ? time : null
+  }
+
+  const getImageParams = (frame: number | null) => {
     const media = settings.value.media
     return {
       image_config: {
+        mpv: frame === null ? null : media.imageCapture,
         format: media.imageAdvanced ? media.imageAdvancedExtension : media.imageFormat,
         quality: media.imageQuality,
         is_animated: media.imageAnimated,
@@ -2203,7 +2217,7 @@
   }
 
   const requestThumbnail = (msg: SubtitleMessage) => {
-    if (!loadingMedia[`thumb-${msg.uid}`]) {
+    if (!loadingMedia[mediaRequestKey(msg, 'thumbnail')]) {
       void requestMediaFromServer(msg, 'thumbnail').catch((err: Error) => toast.error(err.message))
     }
   }
@@ -2231,9 +2245,9 @@
     const hover = thumbHover.value
     if (!hover) return null
     const msg = messages.value.find((m) => m.uid === hover.uid)
-    if (!msg?.thumbnail) return null
+    if (!msg?.thumbnail?.url) return null
     return {
-      src: `data:${msg.thumbnail.mime};base64,${msg.thumbnail.data}`,
+      src: msg.thumbnail.url,
       top: hover.top,
       left: hover.left,
     }
@@ -2261,19 +2275,24 @@
     void requestAudio(range.first, range.last)
   }
 
+  function stopAudio() {
+    const audio = currentAudio.value
+    if (!audio) return
+    currentAudio.value = null
+    audio.pause()
+    URL.revokeObjectURL(audio.src)
+  }
+
   const playAudio = (clip: EncodedMedia) => {
-    if (currentAudio.value) {
-      currentAudio.value.pause()
-      currentAudio.value = null
-    }
-    const audio = new Audio(`data:${clip.mime};base64,${clip.data}`)
+    stopAudio()
+    const audio = new Audio(URL.createObjectURL(clip.data))
     currentAudio.value = audio
-    audio.addEventListener('ended', () => {
-      if (currentAudio.value === audio) {
-        currentAudio.value = null
-      }
-    })
-    void audio.play()
+    const release = () => {
+      if (currentAudio.value === audio) stopAudio()
+    }
+    audio.addEventListener('ended', release, { once: true })
+    audio.addEventListener('error', release, { once: true })
+    void audio.play().catch(release)
   }
 
   // Fetch/store the audio clip and thumbnail for the selection and return the
@@ -2632,7 +2651,8 @@
   function mediaRequestKey(msg: SubtitleMessage, type: MediaKind, end?: SubtitleMessage) {
     const kind = type === 'audio' && end ? 'audio_range' : type
     const prefix = kind === 'thumbnail' ? 'thumb' : kind
-    return `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}`
+    const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
+    return `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}${frame === null ? '' : '@' + frame}`
   }
 
   // `lowPriority`: a prefetch. The server runs those one at a time behind everything else,
@@ -2648,11 +2668,15 @@
       (end && (end.session !== msg.session || end.sourcePort !== msg.sourcePort))
     )
       throw new Error('Subtitle source changed.')
-    const params = type === 'thumbnail' ? getImageParams() : getAudioParams()
+    const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
+    const params = type === 'thumbnail' ? getImageParams(frame) : getAudioParams()
     const config = JSON.stringify(params)
-    const cacheKey = `${type}|${msg.uid}|${end?.id ?? ''}|${config}`
+    const cacheKey = `${type}|${msg.uid}|${end?.id ?? ''}|${config}|${frame ?? ''}`
     const cached = mediaCache.get(cacheKey)
-    if (cached) return cached.media
+    if (cached) {
+      if (!end) msg[type] = cached.media
+      return cached.media
+    }
     const image = 'image_config' in params
     const extension =
       (image ? params.image_config.format : params.audio_config.format)
@@ -2671,7 +2695,7 @@
       : (audioTypes[extension] ?? 'audio/' + extension)
     const kind = type === 'audio' && end ? 'audio_range' : type
     const key = mediaRequestKey(msg, type, end)
-    const data = await mediaRequests.request(
+    const raw = await mediaRequests.request(
       key,
       msg.sourcePort,
       {
@@ -2685,9 +2709,13 @@
       'image_config' in params && params.image_config.is_animated,
       lowPriority,
     )
-    const result = { data, config, extension, mime }
-    // Not for a line that has since left the timeline (or been cleared).
+    // Multiple consumers can share a pending request. Only create one preview URL.
+    const existing = mediaCache.get(cacheKey)
+    if (existing) return existing.media
+    const data = raw.slice(0, raw.size, mime)
+    const result: EncodedMedia = { data, extension }
     if (sourceFor(msg.sourcePort).messages.some((m) => m.uid === msg.uid)) {
+      if (!end && image) result.url = URL.createObjectURL(data)
       mediaCache.set(cacheKey, { data, media: result, line: end ? undefined : { msg, type } })
       if (!end) msg[type] = result
     }
@@ -3039,7 +3067,7 @@
                 <button
                   class="icon-btn compact"
                   :class="{
-                    loading: loadingMedia[`thumb-${message.uid}`],
+                    loading: loadingMedia[mediaRequestKey(message, 'thumbnail')],
                     active: message.thumbnail,
                   }"
                   title="Screenshot (hover to preview)"

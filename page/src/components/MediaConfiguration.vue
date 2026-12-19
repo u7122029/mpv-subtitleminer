@@ -175,6 +175,19 @@
           <option value="avif_animated">AVIF (Animated)</option>
         </select>
       </label>
+      <label v-if="localMedia.imageFormat === 'jpeg'" class="form-group">
+        <span>JPEG capture</span>
+        <select v-model="localMedia.imageCapture">
+          <option value="midpoint">Subtitle midpoint (ffmpeg)</option>
+          <option value="video">Current mpv frame</option>
+          <option value="subtitles">Current mpv frame with subtitles</option>
+        </select>
+        <small v-if="localMedia.imageCapture !== 'midpoint'" class="subtle">
+          mpv uses its own JPEG quality and resolution while the playhead is inside the selection.
+          Otherwise, or if capture fails, ffmpeg uses the midpoint without subtitles and the
+          settings below.
+        </small>
+      </label>
       <label class="form-group">
         <span
           >{{ qualityInfo.label }}

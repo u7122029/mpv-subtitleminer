@@ -3,7 +3,7 @@ import test from 'node:test'
 import { MediaCache } from '../src/utils/mediaCache.ts'
 import { useMediaRequests } from '../src/composables/useMediaRequests.ts'
 
-const clip = (chars) => ({ data: 'x'.repeat(chars) })
+const clip = (size) => ({ data: new Blob([new Uint8Array(size)]) })
 
 test('the least recently used media is evicted past the size budget', () => {
   const removed = []
@@ -13,7 +13,7 @@ test('the least recently used media is evicted past the size budget', () => {
   assert.ok(cache.get('a')) // a is now more recent than b
   cache.set('c', clip(4))
   assert.deepEqual(removed, ['b'])
-  assert.equal(cache.totalChars, 8)
+  assert.equal(cache.totalBytes, 8)
   assert.equal(cache.get('b'), undefined)
 })
 
@@ -35,12 +35,12 @@ test('replacing, deleting by line and clearing report each removal once', () => 
   cache.set('audio|1-s-5|', clip(6))
   cache.set('thumb|1-s-5|7', clip(5))
   cache.set('thumb|1-s-50|', clip(5))
-  assert.equal(cache.totalChars, 16)
+  assert.equal(cache.totalBytes, 16)
   cache.deleteWhere((key) => key.split('|')[1] === '1-s-5')
   assert.deepEqual(removed, ['audio|1-s-5|', 'audio|1-s-5|', 'thumb|1-s-5|7'])
   cache.clear()
   assert.equal(cache.size, 0)
-  assert.equal(cache.totalChars, 0)
+  assert.equal(cache.totalBytes, 0)
 })
 
 test('a prefetch is quiet, cancellable, and kept once someone needs it', async () => {
@@ -63,7 +63,7 @@ test('a prefetch is quiet, cancellable, and kept once someone needs it', async (
   assert.ok(media.loadingMedia['audio-1'])
   media.abandon('audio-1')
   assert.equal(sent.length, 3)
-  media.receive({ request_id: sent[2].request_id, data: 'clip' }, 1)
-  assert.equal(await explicit, 'clip')
+  media.receive({ request_id: sent[2].request_id, data: btoa('clip') }, 1)
+  assert.equal(await (await explicit).text(), 'clip')
   assert.deepEqual(Object.keys(media.loadingMedia), [])
 })
