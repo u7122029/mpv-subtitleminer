@@ -1,7 +1,7 @@
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,7 +9,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{
     accept_hdr_async,
@@ -259,6 +259,9 @@ struct SharedState {
     session_id: String,
     subtitles: RwLock<BTreeMap<u64, Subtitle>>,
     media_slots: Semaphore,
+    /// Prefetches (`"priority": "low"`) take this before a media slot, so at most one
+    /// runs at a time and a slot is always left for requests someone is waiting on.
+    prefetch_slots: Semaphore,
     media_queue: Arc<Semaphore>,
     current_media_path: RwLock<Option<String>>,
     current_tracks: RwLock<Tracks>,
@@ -297,6 +300,7 @@ impl SharedState {
             session_id: uuid::Uuid::new_v4().to_string(),
             subtitles: RwLock::new(BTreeMap::new()),
             media_slots: Semaphore::new(2),
+            prefetch_slots: Semaphore::new(1),
             media_queue: Arc::new(Semaphore::new(16)),
             current_media_path: RwLock::new(None),
             current_tracks: RwLock::new(Tracks::default()),
@@ -754,6 +758,15 @@ fn check_origin(req: &Request, response: Response) -> Result<Response, ErrorResp
     }
 }
 
+/// A client's queued and running media requests. Dropping it (the client disconnecting)
+/// aborts them all.
+#[derive(Default)]
+struct ClientJobs {
+    set: JoinSet<String>,
+    /// By request_id, so the page can cancel a prefetch it no longer needs.
+    by_request: HashMap<u64, AbortHandle>,
+}
+
 async fn handle_client(
     stream: TcpStream,
     id: u64,
@@ -784,7 +797,7 @@ async fn handle_client(
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
     // Dropping the set on EOF or send failure aborts this client's queued and running work.
-    let mut jobs = JoinSet::<String>::new();
+    let mut jobs = ClientJobs::default();
     let tracks = state.current_tracks.read().await.message();
     ws_tx.send(Message::Text(tracks.to_string().into())).await?;
 
@@ -854,9 +867,13 @@ async fn handle_client(
                 ws_tx.send(Message::Text(status.into())).await?;
             }
 
-            Some(result) = jobs.join_next(), if !jobs.is_empty() => {
-                let response = result?;
-                ws_tx.send(Message::Text(response.into())).await?;
+            Some(result) = jobs.set.join_next(), if !jobs.set.is_empty() => {
+                match result {
+                    Ok(response) => ws_tx.send(Message::Text(response.into())).await?,
+                    // Cancelled by the page; it has already given up on the reply.
+                    Err(e) if e.is_cancelled() => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
 
             incoming = ws_rx.next() => {
@@ -911,6 +928,9 @@ enum ProtocolRequest {
     Seek { time: f64, exact: Option<bool> },
     /// The page's play/pause button and space-bar hotkey.
     TogglePause,
+    /// Abandon a media request (by its request_id), e.g. a prefetch for a selection that
+    /// has since changed. No reply is sent for the cancelled request.
+    Cancel { cancel_id: u64 },
     /// After the page opens a card in Anki's browser: bring Anki's windows to the front,
     /// which the page can't do itself.
     FocusAnki,
@@ -1012,7 +1032,7 @@ async fn handle_request(
     client_id: u64,
     local: bool,
     state: &Arc<SharedState>,
-    jobs: &mut JoinSet<String>,
+    jobs: &mut ClientJobs,
     // The newest subtitle id sent to this client; a history reply moves it on so the
     // same lines aren't sent again live.
     last_sent: &mut u64,
@@ -1030,6 +1050,7 @@ async fn handle_request(
     {
         return Some(error("server session changed"));
     }
+    let low_priority = payload.get("priority").and_then(|p| p.as_str()) == Some("low");
     let Ok(request) = serde_json::from_value::<ProtocolRequest>(payload) else {
         return Some(error("invalid request"));
     };
@@ -1103,32 +1124,60 @@ async fn handle_request(
                 Err(_) => Some(command_error("seek")),
             }
         }
+        ProtocolRequest::Cancel { cancel_id } => {
+            if let Some(job) = jobs.by_request.remove(&cancel_id) {
+                job.abort();
+                debug!("[client:{}] Cancelled request {}", client_id, cancel_id);
+            }
+            None
+        }
         media => {
             let Ok(queue_slot) = state.media_queue.clone().try_acquire_owned() else {
                 return Some(error("media queue full, try again"));
             };
-            if jobs.len() >= 16 {
+            if jobs.set.len() >= 16 {
                 return Some(error("too many pending requests"));
             }
+            let id = request_id.as_u64();
             let state = state.clone();
-            jobs.spawn(async move {
+            let job = jobs.set.spawn(async move {
                 let _queue_slot = queue_slot;
-                let mut reply = media_reply(media, &state).await;
+                let mut reply = media_reply(media, &state, low_priority).await;
                 reply["request_id"] = request_id;
                 reply.to_string()
             });
+            if let Some(id) = id {
+                jobs.by_request.retain(|_, job| !job.is_finished());
+                jobs.by_request.insert(id, job);
+            }
             None
         }
     }
 }
 
-async fn media_reply(request: ProtocolRequest, state: &SharedState) -> serde_json::Value {
+async fn media_reply(
+    request: ProtocolRequest,
+    state: &SharedState,
+    low_priority: bool,
+) -> serde_json::Value {
     let history = state.subtitles.read().await;
     let (mut reply, job) = match prepare_media(request, &history) {
         Ok(prepared) => prepared,
         Err(reason) => return serde_json::json!({"type":"media_error","error":reason}),
     };
     drop(history);
+    let _prefetch = if low_priority {
+        match timeout(Duration::from_secs(60), state.prefetch_slots.acquire()).await {
+            Ok(Ok(permit)) => Some(permit),
+            _ => {
+                reply["data"] = serde_json::Value::Null;
+                reply["error"] = "prefetch queue timed out".into();
+                return reply;
+            }
+        }
+    } else {
+        None
+    };
     let result = match timeout(Duration::from_secs(30), state.media_slots.acquire()).await {
         Ok(Ok(_slot)) => job.execute().await,
         _ => Err("media queue timed out"),
@@ -1295,6 +1344,14 @@ mod tests {
                 serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(error["request_id"], 8);
             assert!(error["error"].is_string());
+            // A cancelled prefetch sends nothing and leaves the connection working (the
+            // rest of this test still talks to it).
+            for request in [
+                r#"{"request":"audio","id":1,"request_id":9,"priority":"low"}"#,
+                r#"{"request":"cancel","cancel_id":9}"#,
+            ] {
+                ws.send(Message::Text(request.into())).await.unwrap();
+            }
 
             // No yield during the burst, so the two-entry broadcast buffer must overflow.
             let mut history = state.subtitles.write().await;
@@ -1339,7 +1396,7 @@ mod tests {
                 install_dir: None,
             },
         );
-        let mut jobs = JoinSet::new();
+        let mut jobs = ClientJobs::default();
         // Nothing reads the queue, as if mpv stopped taking commands mid-drag.
         for i in 0..100 {
             let drag = format!(r#"{{"request":"seek","time":{i},"exact":false}}"#);
@@ -1386,7 +1443,7 @@ mod tests {
                 install_dir: None,
             },
         );
-        let mut jobs = JoinSet::new();
+        let mut jobs = ClientJobs::default();
         state
             .subtitles
             .write()
@@ -1395,7 +1452,7 @@ mod tests {
         let replay = |after: u64, last_sent: u64| {
             let state = state.clone();
             async move {
-                let mut jobs = JoinSet::new();
+                let mut jobs = ClientJobs::default();
                 let mut last_sent = last_sent;
                 let request = format!(r#"{{"request":"history","after_id":{after}}}"#);
                 let reply = handle_request(&request, 1, true, &state, &mut jobs, &mut last_sent)
@@ -1423,6 +1480,56 @@ mod tests {
         assert_eq!(replay(0, 3).await, (vec![], 3));
         state.subtitles.write().await.insert(4, line(4));
         assert_eq!(replay(0, 3).await, (vec![4], 4));
+    }
+
+    #[tokio::test]
+    async fn prefetches_run_one_at_a_time_and_can_be_cancelled() {
+        let state = SharedState::new(
+            Arc::new(CommandQueue::new()),
+            ServerInfo {
+                page_path: PathBuf::new(),
+                ffmpeg_version: None,
+                install_dir: None,
+            },
+        );
+        state.subtitles.write().await.insert(1, line(1));
+        // Keep every job waiting, as if ffmpeg were busy.
+        let _busy = state.media_slots.acquire_many(2).await.unwrap();
+        let mut jobs = ClientJobs::default();
+        for id in [1, 2] {
+            let prefetch =
+                format!(r#"{{"request":"audio","id":1,"request_id":{id},"priority":"low"}}"#);
+            assert!(
+                handle_request(&prefetch, 1, true, &state, &mut jobs, &mut 0)
+                    .await
+                    .is_none()
+            );
+        }
+        let explicit = r#"{"request":"audio","id":1,"request_id":3}"#;
+        assert!(
+            handle_request(explicit, 1, true, &state, &mut jobs, &mut 0)
+                .await
+                .is_none()
+        );
+        tokio::task::yield_now().await;
+        // One prefetch holds the prefetch slot; the other waits for it.
+        assert_eq!(state.prefetch_slots.available_permits(), 0);
+
+        for id in [1, 2] {
+            let cancel = format!(r#"{{"request":"cancel","cancel_id":{id}}}"#);
+            assert!(
+                handle_request(&cancel, 1, true, &state, &mut jobs, &mut 0)
+                    .await
+                    .is_none()
+            );
+        }
+        for _ in 0..2 {
+            let cancelled = jobs.set.join_next().await.unwrap().unwrap_err();
+            assert!(cancelled.is_cancelled());
+        }
+        assert_eq!(state.prefetch_slots.available_permits(), 1);
+        // The explicit request is untouched.
+        assert_eq!(jobs.set.len(), 1);
     }
 
     #[test]
