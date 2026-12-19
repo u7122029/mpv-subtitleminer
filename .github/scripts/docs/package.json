@@ -1,0 +1,13 @@
+{
+  "name": "subminer-docs-checks",
+  "private": true,
+  "scripts": {
+    "test": "node --test links.test.mjs && node links.mjs",
+    "external": "node links.mjs --external"
+  },
+  "devDependencies": {
+    "github-slugger": "2.0.0",
+    "marked": "18.4.2",
+    "parse5": "8.1.1"
+  }
+}

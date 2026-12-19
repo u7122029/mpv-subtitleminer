@@ -1,0 +1,45 @@
+# Build and test locally
+
+Use [stable Rust](https://rustup.rs/) with edition 2024 support and [Node.js](https://nodejs.org/) 22.12 or newer for the page build. Use Node 26 to match the CI tests. Run these commands from the repository root. In Windows PowerShell, use `npm.cmd` if the npm PowerShell shim cannot run.
+
+## Build
+
+```sh
+cargo build --release --locked
+npm --prefix page ci
+npm --prefix page run build
+```
+
+The server lands in `target/release/` and the Vue build produces a self-contained `page/dist/index.html`. Both take their version from `Cargo.toml`. The page reads templates from the sibling `anki/` directory during the build.
+
+## Try a local build
+
+Use `./install.sh --local` on Linux or macOS, or `.\install.ps1 -Local` in PowerShell. These commands replace the installed application files in the chosen [mpv configuration folder](installation.md#find-the-configuration-folder). Restart mpv, open a subtitled file, press **Ctrl+o** and check **Settings → Connection → Versions**.
+
+For page development with an existing local server, run `npm --prefix page run dev -- --host 127.0.0.1`. Open the local HTTP address printed by Vite. Click **Connect** to find running players. The development port uses separate browser settings and offline storage. Opening the built HTML directly from disk is unsupported.
+
+## Run checks
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+npm --prefix page run lint
+npm --prefix page run format
+node --test page/tests/*.test.mjs
+node anki/test-note-types-core.mjs
+```
+
+After building the page, run `node page/tests/browser.mjs`. It launches a headless browser in a temporary profile and uses simulated WebSocket and AnkiConnect responses. It covers duplicate warnings, queued media across reloads, replay conflicts, lost replies, preview settings and card styling. Set `CHROME_PATH` to your browser executable if the default Edge path on Windows or `google-chrome` elsewhere is unavailable.
+
+## Find the implementation
+
+| Area | Starting point |
+| --- | --- |
+| Player startup, shortcuts and language selection | [mpv script](../mpv/mpv-subtitleminer.lua) |
+| Subtitle history, playback and requests | [Server event loop](../src/event_loop.rs) |
+| Audio and image generation | [ffmpeg requests](../src/media.rs) and [mpv capture](../src/mpv_capture.rs) |
+| Timeline, settings and field construction | [Vue app](../page/src/App.vue) |
+| Undo, duplicate markers and offline replay | [Mining](../page/src/composables/useMining.ts), [markers](../page/src/composables/useMined.ts) and [queue](../page/src/composables/useOfflineQueue.ts) |
+| Bundled note templates and CSS | [Note type guide](../anki/README.md#card-style-version) |
+
+[All guides](../README.md#documentation) · [Troubleshooting](troubleshooting.md) · [FAQ](faq.md)
