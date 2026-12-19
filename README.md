@@ -7,7 +7,7 @@
 
 **Turn a line you hear in mpv into an Anki flashcard.** Follow subtitles and translations side by side in your browser. Select a line to save the dialogue, audio and a screenshot, or press <kbd>Ctrl+m</kbd> in mpv to add the current line to a word card.
 
-[Install](#quick-install) · [Make your first card](#quick-start-guide) · [Shortcuts](#handy-keys) · [Troubleshooting](#troubleshooting) · [Downloads](https://github.com/u7122029/mpv-subtitleminer/releases/latest)
+[Install](#quick-install) · [Make your first card](#quick-start-guide) · [Documentation](#documentation) · [FAQ](docs/faq.md) · [Troubleshooting](#troubleshooting) · [Downloads](https://github.com/u7122029/mpv-subtitleminer/releases/latest)
 
 ![The mpv-subtitleminer timeline with a Japanese line selected in blue, its matching English translation outlined in green, and the target word 夕焼け in the bottom bar](img/timeline.png)
 
@@ -38,20 +38,7 @@ irm https://raw.githubusercontent.com/u7122029/mpv-subtitleminer/master/install.
 curl -fsSL https://raw.githubusercontent.com/u7122029/mpv-subtitleminer/master/install.sh | sh
 ```
 
-<details>
-<summary>Manual install, portable mpv and Flatpak</summary>
-
-Download the [release ZIP](https://github.com/u7122029/mpv-subtitleminer/releases/latest) for your system. Copy the contents of its `mpv` directory into your mpv configuration folder, keeping any script options you’ve customised.
-
-| Platform | ZIP target | Configuration folder |
-| --- | --- | --- |
-| Windows | `x86_64-pc-windows-msvc` | `%APPDATA%\mpv\` or `portable_config\` beside `mpv.exe` |
-| Linux | `x86_64-unknown-linux-gnu` | `~/.config/mpv/` or `~/.var/app/io.mpv.Mpv/config/mpv/` for Flatpak |
-| macOS | `aarch64-apple-darwin` (Apple Silicon) or `x86_64-apple-darwin` (Intel) | `~/.config/mpv/` |
-
-Some releases may lack a macOS build. The installer can use the Intel build under Rosetta 2 on Apple Silicon. If the Intel build is missing, use an earlier release with `./install.sh --version <tag>` or [build from source](#building-from-source).
-
-</details>
+For a ZIP download, portable mpv, Flatpak or a specific version, see [Installation and updates](docs/installation.md).
 
 **Updating** · Choose **Update** in the top bar or **Settings → Connection**. You can also rerun the installer. Use the installer once if you’re upgrading from v0.3.0 or earlier.
 
@@ -78,11 +65,15 @@ Choose the accent colour, base font size (12–36 px) and whether word fronts sh
 2. Select one or more primary lines. A dashed outline shows matching translations. Click translation lines to choose them yourself.
 3. Click **Create sentence card**, then **Browse** on the confirmation to see the result in Anki.
 
+[Sentence card fields and multi-line selections](docs/sentence-mining.md)
+
 ### Word mining
 
 1. In **Settings → Word mining**, choose *Subminer Word* or your own note type. Check the field mapping and **Save**. In Yomitan, select the same note type and configure the [field markers](anki/README.md#subminer-word-word-mining).
 2. Look up a word on the timeline and press **+** in Yomitan to create a card. You can also use a card you already have.
 3. Select the subtitle lines, check **Target** in the bottom bar and click **Add to word card**. To keep an existing example, choose **Add example**.
+
+[Word mining with Yomitan and existing cards](docs/word-mining.md)
 
 <details>
 <summary>Choose another target, edit examples or undo a change</summary>
@@ -131,31 +122,32 @@ The page receives binary media over a local WebSocket and converts it to base64 
 
 </details>
 
+## Documentation
+
+| I want to… | Guide |
+| --- | --- |
+| Set up a player or update an installation | [Installation](docs/installation.md) · [First card walkthrough](docs/quick-start.md) |
+| Save vocabulary or dialogue | [Word mining](docs/word-mining.md) · [Sentence mining](docs/sentence-mining.md) · [Anki field mappings](anki/README.md) |
+| Edit examples, undo changes or recover a send | [Card management](docs/card-management.md) · [Offline mining](docs/offline-mining.md) |
+| Change how the player works | [Subtitle languages](docs/subtitle-configuration.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Media settings](docs/media-settings.md) |
+| Build or test a change | [Development](docs/development.md) |
+| Check what’s supported or fix a problem | [Frequently asked questions](docs/faq.md) · [Troubleshooting guide](docs/troubleshooting.md) |
+
 ## Troubleshooting
 
-| Symptom | What to check |
-| --- | --- |
-| Ctrl+o does nothing | Check for the server’s startup message. Press Ctrl+a to start it if stopped. Launch mpv from a terminal to see errors. |
-| The browser won’t connect | Open the page from mpv. It serves the page on `127.0.0.1`, starting at port `61777`. LAN access and opening `index.html` directly are unsupported. |
-| No subtitles or translation | Check the tracks below the toolbar. Play a few lines and check the timeline filters. A hidden secondary track can still supply translations. |
-| Anki or media fails | Open **Settings → Connection** for the failing check. Verify Anki is running with AnkiConnect and that ffmpeg is available. |
+Start with **Settings → Connection**. If the page won’t open, check [player startup](docs/troubleshooting.md#player-startup) and [browser connection](docs/troubleshooting.md#browser-connection).
+
+- [Subtitles or translations are missing](docs/troubleshooting.md#subtitle-tracks)
+- [Audio or screenshots fail](docs/troubleshooting.md#audio-and-pictures)
+- [The wrong card is selected](docs/troubleshooting.md#anki-and-targets)
+- [Ctrl+m does nothing](docs/troubleshooting.md#mining-shortcut)
+- [A send is pending or may have succeeded](docs/troubleshooting.md#pending-changes)
+- [Examples or card styles look wrong](docs/troubleshooting.md#card-editing-and-appearance)
+
 
 ## Building from source
 
-<details>
-<summary>Build the Rust server and Vue page, then install locally</summary>
-
-Use [stable Rust](https://rustup.rs/) with edition 2024 support and [Node.js](https://nodejs.org/) 22.12 or newer. CI uses Node 26. From the repository root, run the following commands.
-
-```sh
-cargo build --release --locked
-npm --prefix page ci
-npm --prefix page run build
-```
-
-Run `./install.sh --local` on Linux or macOS, or `.\install.ps1 -Local` in Windows PowerShell. Restart mpv. For hot reload during page development, run `npm --prefix page run dev`.
-
-</details>
+See [Build and test locally](docs/development.md) for prerequisites, build commands, local installation and browser tests.
 
 ---
 
