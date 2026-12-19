@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
+use tokio::sync::{Mutex, RwLock, broadcast, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
 use tokio_tungstenite::{
@@ -20,6 +20,7 @@ use tokio_tungstenite::{
 };
 
 use crate::media::FfmpegRequest;
+use crate::mpv_commands::CommandQueue;
 use crate::mpv_stream::MpvStream;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -266,7 +267,7 @@ struct SharedState {
     /// it; reset on media change.
     recent: Mutex<RecentSubtitles>,
     /// Raw IPC command lines for mpv (e.g. seeks from the page), written by `handle_mpv`.
-    mpv_commands: mpsc::Sender<String>,
+    mpv_commands: Arc<CommandQueue>,
     /// Sent to each client on connect (`server_info`), for the page's setup checklist and
     /// update notice.
     info: ServerInfo,
@@ -288,7 +289,7 @@ pub struct ServerInfo {
 }
 
 impl SharedState {
-    fn new(mpv_commands: mpsc::Sender<String>, info: ServerInfo) -> Arc<Self> {
+    fn new(mpv_commands: Arc<CommandQueue>, info: ServerInfo) -> Arc<Self> {
         Arc::new(Self {
             session_id: uuid::Uuid::new_v4().to_string(),
             subtitles: RwLock::new(BTreeMap::new()),
@@ -385,6 +386,7 @@ pub async fn run_server(
     socket_path: &str,
     port: u16,
     expected_mpv_pid: Option<u32>,
+    ready_token: Option<&str>,
     info: ServerInfo,
 ) -> std::io::Result<()> {
     let mut mpv = MpvStream::connect(socket_path).await?;
@@ -398,17 +400,19 @@ pub async fn run_server(
         }
     }
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
+    let bound_port = listener.local_addr().map_or(port, |a| a.port());
 
-    println!(
-        "WebSocket server listening on {}",
-        listener
-            .local_addr()
-            .map_or_else(|_| format!("port {}", port), |a| a.to_string())
-    );
+    println!("WebSocket server listening on 127.0.0.1:{}", bound_port);
+    // Tell the mpv script's launch attempt that the page can now be opened. This process's
+    // stdout only reaches the script once it exits, so this goes over mpv's IPC instead.
+    if let Some(token) = ready_token {
+        mpv.write_all(ready_message(token, bound_port).as_bytes())
+            .await?;
+    }
 
-    let (mpv_cmd_tx, mpv_cmd_rx) = mpsc::channel::<String>(16);
+    let mpv_commands = Arc::new(CommandQueue::new());
     info!("Serving the page from {}", info.page_path.display());
-    let state = SharedState::new(mpv_cmd_tx, info);
+    let state = SharedState::new(mpv_commands.clone(), info);
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
     let (playback_tx, _) = watch::channel(Playback::default());
 
@@ -416,7 +420,7 @@ pub async fn run_server(
     let mpv_tx = subtitle_tx.clone();
     let mpv_playback_tx = playback_tx.clone();
     tokio::spawn(async move {
-        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx, mpv_cmd_rx).await {
+        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx, mpv_commands).await {
             error!("MPV handler error: {}", e);
         }
         info!("MPV connection closed, shutting down.");
@@ -486,7 +490,7 @@ async fn handle_mpv(
     state: Arc<SharedState>,
     tx: broadcast::Sender<SubtitleEvent>,
     playback_tx: watch::Sender<Playback>,
-    mut commands: mpsc::Receiver<String>,
+    commands: Arc<CommandQueue>,
 ) -> std::io::Result<()> {
     mpv.write_all(
         b"{\"command\":[\"observe_property\",1,\"sub-text/ass-full\"]}\n\
@@ -508,7 +512,8 @@ async fn handle_mpv(
     // and are ignored there, since they aren't property-change events.
     let (mut reader, mut writer) = mpv.into_split();
     tokio::spawn(async move {
-        while let Some(cmd) = commands.recv().await {
+        loop {
+            let cmd = commands.next().await;
             if let Err(e) = writer.write_all(cmd.as_bytes()).await {
                 warn!("Failed to send command to mpv: {}", e);
                 break;
@@ -894,6 +899,24 @@ enum ProtocolRequest {
     Update { version: String },
 }
 
+/// The script-message the mpv script waits for before it treats the server as started.
+fn ready_message(token: &str, port: u16) -> String {
+    let cmd = serde_json::json!({
+        "command": ["script-message", "subtitleminer-ready", token, port.to_string()]
+    });
+    format!("{}\n", cmd)
+}
+
+/// Sent when a playback command couldn't be queued for mpv.
+fn command_error(request: &str) -> String {
+    serde_json::json!({
+        "type": "command_error",
+        "request": request,
+        "error": "mpv isn't accepting commands",
+    })
+    .to_string()
+}
+
 fn update_status(state: &str, version: &str, message: Option<&str>) -> String {
     serde_json::json!({
         "type": "update_status",
@@ -948,7 +971,9 @@ fn start_update(
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let cmd =
                     serde_json::json!({ "command": ["script-message", "restart-subtitleminer"] });
-                let _ = state.mpv_commands.send(format!("{}\n", cmd)).await;
+                if state.mpv_commands.push(format!("{}\n", cmd)).is_err() {
+                    warn!("[update] mpv isn't taking commands; restart mpv to finish the update");
+                }
             }
             Err(e) => {
                 warn!("[update] Failed: {}", e);
@@ -1007,8 +1032,10 @@ async fn handle_request(
         ProtocolRequest::TogglePause => {
             let cmd = serde_json::json!({ "command": ["cycle", "pause"] });
             debug!("[client:{}] Toggle pause", client_id);
-            let _ = state.mpv_commands.try_send(format!("{}\n", cmd));
-            None
+            match state.mpv_commands.push(format!("{}\n", cmd)) {
+                Ok(()) => None,
+                Err(_) => Some(command_error("toggle_pause")),
+            }
         }
         ProtocolRequest::Seek { time, exact } => {
             if !time.is_finite() {
@@ -1021,9 +1048,12 @@ async fn handle_request(
             };
             let cmd = serde_json::json!({ "command": ["seek", time.max(0.0), mode] });
             debug!("[client:{}] Seek to {:.2}s ({})", client_id, time, mode);
-            // Drop the seek rather than queue it if mpv is behind; a newer one will follow.
-            let _ = state.mpv_commands.try_send(format!("{}\n", cmd));
-            None
+            // Replaces older seeks mpv hasn't been sent yet, so a drag can't flood the queue
+            // and the final exact seek is never dropped.
+            match state.mpv_commands.push_seek(format!("{}\n", cmd)) {
+                Ok(()) => None,
+                Err(_) => Some(command_error("seek")),
+            }
         }
         media => {
             let Ok(queue_slot) = state.media_queue.clone().try_acquire_owned() else {
@@ -1160,9 +1190,9 @@ mod tests {
     #[tokio::test]
     async fn blocked_media_allows_controls_replay_and_disconnect() {
         timeout(Duration::from_secs(5), async {
-            let (commands, mut command_rx) = mpsc::channel(2);
+            let commands = Arc::new(CommandQueue::new());
             let state = SharedState::new(
-                commands,
+                commands.clone(),
                 ServerInfo {
                     page_path: PathBuf::new(),
                     ffmpeg_version: None,
@@ -1212,7 +1242,7 @@ mod tests {
             ] {
                 ws.send(Message::Text(request.into())).await.unwrap();
             }
-            assert!(command_rx.recv().await.unwrap().contains("pause"));
+            assert!(commands.next().await.contains("pause"));
             let error: serde_json::Value =
                 serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
             assert_eq!(error["request_id"], 8);
@@ -1248,6 +1278,64 @@ mod tests {
         })
         .await
         .expect("client loop stalled");
+    }
+
+    #[tokio::test]
+    async fn stalled_mpv_keeps_the_final_seek_and_reports_a_full_queue() {
+        let commands = Arc::new(CommandQueue::new());
+        let state = SharedState::new(
+            commands.clone(),
+            ServerInfo {
+                page_path: PathBuf::new(),
+                ffmpeg_version: None,
+                install_dir: None,
+            },
+        );
+        let mut jobs = JoinSet::new();
+        // Nothing reads the queue, as if mpv stopped taking commands mid-drag.
+        for i in 0..100 {
+            let drag = format!(r#"{{"request":"seek","time":{i},"exact":false}}"#);
+            assert!(
+                handle_request(&drag, 1, true, &state, &mut jobs)
+                    .await
+                    .is_none()
+            );
+        }
+        let exact = r#"{"request":"seek","time":42.5,"exact":true}"#;
+        assert!(
+            handle_request(exact, 1, true, &state, &mut jobs)
+                .await
+                .is_none()
+        );
+        let pause = r#"{"request":"toggle_pause"}"#;
+        for _ in 0..15 {
+            assert!(
+                handle_request(pause, 1, true, &state, &mut jobs)
+                    .await
+                    .is_none()
+            );
+        }
+        let refused = handle_request(pause, 1, true, &state, &mut jobs)
+            .await
+            .unwrap();
+        let refused: serde_json::Value = serde_json::from_str(&refused).unwrap();
+        assert_eq!(refused["type"], "command_error");
+        assert_eq!(refused["request"], "toggle_pause");
+
+        let sent = commands.drain();
+        assert_eq!(sent.len(), 16);
+        assert!(sent[0].contains("42.5") && sent[0].contains("absolute+exact"));
+        assert!(sent[1..].iter().all(|c| c.contains("pause")));
+    }
+
+    #[test]
+    fn ready_message_is_a_script_message_with_token_and_port() {
+        let msg: serde_json::Value =
+            serde_json::from_str(ready_message("abc-1", 61778).trim_end()).unwrap();
+        assert_eq!(
+            msg,
+            serde_json::json!({"command":["script-message","subtitleminer-ready","abc-1","61778"]})
+        );
     }
 
     #[test]

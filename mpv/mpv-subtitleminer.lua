@@ -189,6 +189,38 @@ local open_page
 local start_server
 -- Set by restart_server: start again once the stopped server has exited.
 local restart_pending = false
+-- Identifies the current launch attempt. The server sends it back over mpv's IPC
+-- ("subtitleminer-ready") once it's listening, so a late message from an earlier attempt
+-- (e.g. on a port that turned out to be busy) can't mark this one as started.
+local launch_token = nil
+local launch_count = 0
+-- How long to wait for that message before assuming the server started anyway (an older
+-- server binary doesn't send it).
+local READY_FALLBACK_SECONDS = 15
+
+local function mark_server_ready(port)
+  if startup_timer then
+    startup_timer:kill()
+    startup_timer = nil
+  end
+  if server_running or not server_process then
+    return
+  end
+  server_running = true
+  mp.msg.info("Server confirmed running on port " .. port)
+  osd("server started on port " .. port .. "\nCtrl+o opens the page", 3)
+  if opts.auto_open_page and not page_opened then
+    open_page()
+  end
+end
+
+mp.register_script_message("subtitleminer-ready", function(token, port)
+  if token == nil or token ~= launch_token or tonumber(port) ~= current_port then
+    mp.msg.debug("Ignoring a ready message from an earlier launch attempt")
+    return
+  end
+  mark_server_ready(current_port)
+end)
 
 local function try_start_on_port(port_index)
   if port_index > #opts.ports then
@@ -201,7 +233,12 @@ local function try_start_on_port(port_index)
   mp.msg.info("Trying to start server on port " .. port .. "...")
   current_port = port
 
-  local args = { binary_path, mpv_socket, tostring(port), ffmpeg_path, "--page-path", page_path }
+  launch_count = launch_count + 1
+  launch_token = string.format("%d-%d-%d", get_mpv_pid() or 0, launch_count, math.random(1, 1e9))
+  local token = launch_token
+
+  local args = { binary_path, mpv_socket, tostring(port), ffmpeg_path, "--page-path", page_path,
+    "--ready-token", token }
   local mpv_pid = get_mpv_pid()
   if mpv_pid then
     table.insert(args, "--expected-mpv-pid")
@@ -284,24 +321,24 @@ local function try_start_on_port(port_index)
         mp.msg.info("Server exited with status: " .. tostring(status))
         osd("server stopped", 2)
       end
+    elseif not (result and result.killed_by_us) then
+      mp.msg.error("Server exited before it was ready on port " .. port)
+      osd("server failed to start (see the console)", 4)
     end
 
     current_port = nil
   end)
 
   if server_process then
-    -- Use a timer to confirm the server started successfully
-    -- If it's still running after 500ms, consider it started
-    startup_timer = mp.add_timeout(0.5, function()
+    -- The server reports "subtitleminer-ready" once it's listening (see above). Probing
+    -- ffmpeg and connecting to mpv can take seconds, so a process that's merely still
+    -- alive isn't ready yet. Only if the message never comes is it assumed started.
+    startup_timer = mp.add_timeout(READY_FALLBACK_SECONDS, function()
       startup_timer = nil
-      if server_process then
-        server_running = true
-        mp.msg.info("Server confirmed running on port " .. port)
-        osd("server started on port " .. port
-          .. "\nCtrl+o opens the page", 3)
-        if opts.auto_open_page and not page_opened then
-          open_page()
-        end
+      if server_process and launch_token == token and not server_running then
+        mp.msg.warn("Server didn't report ready within " .. READY_FALLBACK_SECONDS
+          .. "s; assuming it's running on port " .. port)
+        mark_server_ready(port)
       end
     end)
   else
@@ -546,7 +583,8 @@ mp.register_event("shutdown", function()
     startup_timer:kill()
     startup_timer = nil
   end
-  if server_running and server_process then
+  -- Also while it's still starting, before it has reported ready.
+  if server_process then
     mp.msg.info("Shutting down server on mpv exit...")
     mp.abort_async_command(server_process)
   end

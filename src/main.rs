@@ -2,6 +2,7 @@ mod anki_window;
 mod event_loop;
 mod http_page;
 mod media;
+mod mpv_commands;
 mod mpv_stream;
 mod self_update;
 
@@ -33,6 +34,11 @@ struct Args {
     /// this binary)
     #[arg(long)]
     page_path: Option<PathBuf>,
+
+    /// Once listening, send `script-message subtitleminer-ready <token> <port>` to mpv, so
+    /// the mpv script knows this launch attempt is ready for the page to be opened
+    #[arg(long)]
+    ready_token: Option<String>,
 }
 
 #[tokio::main]
@@ -67,7 +73,15 @@ async fn main() {
         install_dir,
     };
 
-    if let Err(e) = run_server(&args.socket_path, args.port, args.expected_mpv_pid, info).await {
+    if let Err(e) = run_server(
+        &args.socket_path,
+        args.port,
+        args.expected_mpv_pid,
+        args.ready_token.as_deref(),
+        info,
+    )
+    .await
+    {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }

@@ -58,6 +58,7 @@
   } from './utils/cardExamples'
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
   import { formatAge, formatTimestamp } from './utils/time'
+  import { connectionPorts, pickActivePort, servingPort } from './utils/ports'
 
   const DEFAULT_PORTS = [61777, 61778, 61779, 61780, 61781]
 
@@ -313,6 +314,9 @@
     return source
   }
   const activePort = ref<number>()
+  // Set when the user picks an instance from the menu, so a reconnect of the page's own
+  // server doesn't take the controls away from it (see pickActivePort).
+  let activePortPinned = false
   const active = computed(() => sourceFor(activePort.value ?? 0))
   const serverInfo = computed(() => active.value.info)
 
@@ -1306,13 +1310,9 @@
   const loadingTargetCard = ref(false)
 
   const host = computed(() => settings.value.connection.host)
-  const ports = computed(() => {
-    const configured = settings.value.connection.ports
-    const serving = Number(location.port)
-    return configured.includes(serving)
-      ? [serving, ...configured.filter((p) => p !== serving)]
-      : configured
-  })
+  // The server that served this page (null if none at the configured host).
+  const pagePort = computed(() => servingPort(location, host.value))
+  const ports = computed(() => connectionPorts(settings.value.connection.ports, pagePort.value))
 
   function updateLocalPorts(raw: string) {
     localPortInput.value = raw
@@ -1372,6 +1372,9 @@
   // flick back: until one arrives near the drop point, or SEEK_SETTLE_MS have passed.
   let seekPending: { time: number; until: number } | null = null
   const SEEK_SETTLE_MS = 1500
+  // When the server last said mpv couldn't take a seek or pause, so a drag doesn't toast
+  // once per seek.
+  let lastCommandErrorAt = -Infinity
 
   function playheadTime(): number | null {
     if (scrubTime !== null) return scrubTime
@@ -1472,6 +1475,19 @@
         return
       }
 
+      if (type === 'command_error') {
+        if (port !== activePort.value) return
+        const request = asString(d.request)
+        // The playhead was moved to the drop point; let mpv's reports place it again.
+        if (request === 'seek') seekPending = null
+        const now = performance.now()
+        if (now - lastCommandErrorAt < 3000) return
+        lastCommandErrorAt = now
+        const action = request === 'seek' ? 'seek' : 'play/pause'
+        toast.error(`mpv didn't get the ${action} (${asString(d.error) ?? 'unknown error'})`)
+        return
+      }
+
       if (type === 'lagged') {
         toast.warning(
           d.truncated
@@ -1519,7 +1535,9 @@
           source.tracksKnown = false
         }
       }
-      if (!activePort.value || !ports.includes(activePort.value)) activePort.value = ports[0]
+      if (activePort.value === undefined || !ports.includes(activePort.value))
+        activePortPinned = false
+      activePort.value = pickActivePort(ports, activePort.value, pagePort.value, activePortPinned)
     },
     { flush: 'sync' },
   )
@@ -2660,6 +2678,7 @@
             v-model="activePort"
             aria-label="Active mpv instance"
             class="port"
+            @change="activePortPinned = true"
           >
             <option v-for="port in ws.connectedPorts.value" :key="port" :value="port">
               {{ port }} ·
