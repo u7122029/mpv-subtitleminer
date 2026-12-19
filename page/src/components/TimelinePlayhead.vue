@@ -5,7 +5,8 @@
   // moved along at the playback speed so it glides instead of jumping. It animates itself
   // with requestAnimationFrame and reads the position through `timeNow`, so only this small
   // component re-renders each frame, not the whole timeline.
-  import { onBeforeUnmount, onMounted, ref } from 'vue'
+  import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+  import { usePageVisible } from '../composables/usePageVisible'
   import { formatTimestamp } from '../utils/time'
 
   const props = defineProps<{
@@ -39,8 +40,21 @@
     frame = requestAnimationFrame(update)
   }
 
-  onMounted(() => (frame = requestAnimationFrame(update)))
-  onBeforeUnmount(() => cancelAnimationFrame(frame))
+  function startLoop() {
+    if (!frame) frame = requestAnimationFrame(update)
+  }
+  function stopLoop() {
+    cancelAnimationFrame(frame)
+    frame = 0
+  }
+
+  // Nothing to animate in a hidden tab; catch up as soon as it's shown again.
+  const visible = usePageVisible()
+  watch(visible, (shown) => (shown ? startLoop() : stopLoop()))
+  onMounted(() => {
+    if (visible.value) startLoop()
+  })
+  onBeforeUnmount(stopLoop)
 </script>
 
 <template>

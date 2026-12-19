@@ -23,6 +23,7 @@
   } from 'vue'
   import { useToast } from './composables/useToast'
   import { useWebSocket } from './composables/useWebSocket'
+  import { usePageVisible } from './composables/usePageVisible'
   import { useMediaRequests } from './composables/useMediaRequests'
   import * as anki from './services/ankiConnect'
   import {
@@ -300,6 +301,9 @@
       tracksKnown: false,
       paused: null as boolean | null,
       messages: [] as SubtitleMessage[],
+      // Newest subtitle id received in this server session, including rows since cleared
+      // or dropped from the window. A reconnect asks only for lines after it.
+      lastId: 0,
       selected: new Set<string>(),
       secondarySelected: new Set<string>(),
     })
@@ -1156,6 +1160,19 @@
     if (activePort.value === port) resetPreview()
   }
 
+  // Adds a line to its source's timeline, dropping the oldest past the 200-line window.
+  function appendRow(port: number, msg: SubtitleMessage) {
+    const source = sourceFor(port)
+    source.lastId = Math.max(source.lastId, msg.id)
+    source.messages.push(msg)
+    if (source.messages.length > 200) {
+      const removed = source.messages.shift()!
+      source.selected.delete(removed.uid)
+      source.secondarySelected.delete(removed.uid)
+      clearThumbHover(removed.uid)
+    }
+  }
+
   function clearMessages() {
     const port = activePort.value
     if (port === undefined) return
@@ -1417,6 +1434,7 @@
         if (!session || session !== source.session) {
           resetRows(port)
           source.session = session
+          source.lastId = 0
           source.path = null
           source.primary = source.secondary = null
           source.tracksKnown = false
@@ -1428,6 +1446,27 @@
           canUpdate: d.can_update === true,
         }
         if (port === updatePort) onServerVersion(source.info.version)
+        // Fill in the lines this page hasn't seen: all of the current file's recent lines
+        // after a reload, or the ones that came in while it was disconnected.
+        ws.send({ request: 'history', after_id: source.lastId, session_id: session }, port)
+        return
+      }
+
+      if (type === 'history') {
+        const rows = Array.isArray(d.rows) ? d.rows : []
+        let newest: SubtitleMessage | null = null
+        for (const row of rows) {
+          if (!isJsonObject(row)) continue
+          const msg = parseSubtitleMessage(row, port)
+          if (msg && msg.id > source.lastId) {
+            appendRow(port, msg)
+            newest = msg
+          }
+        }
+        if (newest && port === activePort.value && scrubTime === null) {
+          const last = newest
+          void nextTick(() => scrollToSubtitle(last))
+        }
         return
       }
 
@@ -1460,13 +1499,7 @@
       if (type === 'subtitle') {
         const msg = parseSubtitleMessage(d, port)
         if (!msg) return
-        source.messages.push(msg)
-        if (source.messages.length > 200) {
-          const removed = source.messages.shift()!
-          source.selected.delete(removed.uid)
-          source.secondarySelected.delete(removed.uid)
-          clearThumbHover(removed.uid)
-        }
+        appendRow(port, msg)
         if (port !== activePort.value) return
         // Follow the newest subtitle (works whether playback advanced or seeked), rather than
         // always jumping to the bottom of the time axis. Not while scrubbing on the ruler: the
@@ -2092,10 +2125,12 @@
 
   // While something is selected, keep re-checking for the target card, so a card made
   // in Yomitan after selecting the lines shows up without reselecting, and the age stays
-  // current.
+  // current. Not in a hidden tab: there it would only be AnkiConnect traffic nobody sees,
+  // so the card is checked again as soon as the tab is shown.
+  const pageVisible = usePageVisible()
   let targetCardPoll: ReturnType<typeof setInterval> | undefined
   watch(
-    () => hasSelection.value && ankiConfigured.value,
+    () => hasSelection.value && ankiConfigured.value && pageVisible.value,
     (active) => {
       clearInterval(targetCardPoll)
       targetCardPoll = active
@@ -2104,6 +2139,9 @@
     },
     { immediate: true },
   )
+  watch(pageVisible, (shown) => {
+    if (shown && hasSelection.value && ankiConfigured.value) void updateTargetCardPreview(true)
+  })
   onBeforeUnmount(() => {
     clearInterval(targetCardPoll)
     previewLookup?.abort()
