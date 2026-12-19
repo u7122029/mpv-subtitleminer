@@ -22,6 +22,8 @@
     type Ref,
   } from 'vue'
   import { useToast } from './composables/useToast'
+  import { useOfflineQueue, type Upload, type Draft } from './composables/useOfflineQueue'
+  import { useMined } from './composables/useMined'
   import { useMining } from './composables/useMining'
   import { useWebSocket } from './composables/useWebSocket'
   import { usePageVisible } from './composables/usePageVisible'
@@ -69,6 +71,7 @@
 
   const STORAGE_KEY = 'mpv_subtitle_tool_settings'
   const defaultSettings: Settings = {
+    cardStyle: { accent: '', fontSize: 20, showExamples: true },
     anki: {
       word: {
         deck: '',
@@ -117,6 +120,9 @@
       audioFormat: 'mp3',
       audioQuality: 128,
       audioFilters: '',
+      audioNormalize: false,
+      fadeInMs: 5,
+      fadeOutMs: 0,
       imageSize: '640:-2',
       imageAdvanced: false,
       imageAdvancedArgs: '',
@@ -157,6 +163,7 @@
           connection: { ...defaultSettings.connection, ...parsed.connection },
           display: { ...defaultSettings.display, ...(parsed.display ?? {}) },
           media: { ...defaultSettings.media, ...parsed.media },
+          cardStyle: { ...defaultSettings.cardStyle, ...parsed.cardStyle },
         }
       }
     } catch (err) {
@@ -240,6 +247,7 @@
   const localSettings = ref<AnkiSettings>(cloneAnki(settings.value.anki))
   const localConnection = ref<ConnectionSettings>({ ...settings.value.connection })
   const localMedia = ref<MediaSettings>({ ...settings.value.media })
+  const localStyle = ref({ ...settings.value.cardStyle })
   const localDisplay = ref<DisplaySettings>({ ...settings.value.display })
   const localPortInput = ref('')
   // Raw tag-field text, kept as typed (like localPortInput) so re-rendering the
@@ -263,6 +271,7 @@
       localSettings.value = cloneAnki(settings.value.anki)
       localConnection.value = { ...settings.value.connection }
       localMedia.value = { ...settings.value.media }
+      localStyle.value = { ...settings.value.cardStyle }
       localDisplay.value = { ...settings.value.display }
       localPortInput.value = localConnection.value.ports.join(', ')
       wordTagsInput.value = localSettings.value.word.tags.join(' ')
@@ -433,9 +442,11 @@
     if (writing.value) return
     installingNoteTypes.value = true
     try {
-      const done = await installSubminerNoteTypes()
-      if (done.length) toast.success(done.join('. '))
-      else toast.info('Installation cancelled. No changes made.')
+      const done = await installSubminerNoteTypes({ ...localStyle.value })
+      if (done.length) {
+        settings.value.cardStyle = { ...localStyle.value }
+        toast.success(done.join('. '))
+      } else toast.info('Installation cancelled. No changes made.')
     } catch (err) {
       toast.error(
         `Couldn't install the note types: ${err instanceof Error ? err.message : String(err)}`,
@@ -626,22 +637,7 @@
 
   function saveSettings() {
     const mediaSettingsChanged =
-      localMedia.value.audioOffsetStart !== settings.value.media.audioOffsetStart ||
-      localMedia.value.audioOffsetEnd !== settings.value.media.audioOffsetEnd ||
-      localMedia.value.imageFormat !== settings.value.media.imageFormat ||
-      localMedia.value.imageCapture !== settings.value.media.imageCapture ||
-      localMedia.value.imageQuality !== settings.value.media.imageQuality ||
-      localMedia.value.imageAnimated !== settings.value.media.imageAnimated ||
-      localMedia.value.audioFormat !== settings.value.media.audioFormat ||
-      localMedia.value.audioQuality !== settings.value.media.audioQuality ||
-      localMedia.value.audioFilters !== settings.value.media.audioFilters ||
-      localMedia.value.imageSize !== settings.value.media.imageSize ||
-      localMedia.value.imageAdvanced !== settings.value.media.imageAdvanced ||
-      localMedia.value.imageAdvancedArgs !== settings.value.media.imageAdvancedArgs ||
-      localMedia.value.audioAdvanced !== settings.value.media.audioAdvanced ||
-      localMedia.value.audioAdvancedArgs !== settings.value.media.audioAdvancedArgs ||
-      localMedia.value.audioAdvancedExtension !== settings.value.media.audioAdvancedExtension ||
-      localMedia.value.imageAdvancedExtension !== settings.value.media.imageAdvancedExtension
+      JSON.stringify(localMedia.value) !== JSON.stringify(settings.value.media)
 
     if (localMedia.value.imageAdvanced) {
       if (!localMedia.value.imageAdvancedExtension) {
@@ -654,6 +650,7 @@
     settings.value.anki = cloneAnki(localSettings.value)
     settings.value.connection = { ...localConnection.value }
     settings.value.media = { ...localMedia.value }
+    settings.value.cardStyle = { ...localStyle.value }
     settings.value.display = { ...localDisplay.value }
 
     if (mediaSettingsChanged) {
@@ -1347,7 +1344,8 @@
     anki,
     toast,
     {
-      busy: () => installingNoteTypes.value || deletingExample.value !== null,
+      busy: () => syncing.value || installingNoteTypes.value || deletingExample.value !== null,
+      changed: (note) => mined.changed(note),
       selection: () => [getSelectedMessages(), getSelectedSecondaryMessages()],
       generation: () => selectionGeneration,
       clear: () => clearSelection(),
@@ -1925,6 +1923,7 @@
   // timestamps in ms) and any lookup error, so the bar can explain a disabled/failed send.
   const targetCardNoteId = ref<number | null>(null)
   const targetCardError = ref<string | null>(null)
+  const offlineTarget = ref(false)
   const nowMs = ref(Date.now())
 
   const targetCardAgeMinutes = computed(() =>
@@ -2025,8 +2024,12 @@
 
   // Delete one example from the target card (from the Examples menu).
   const deletingExample = ref<number | null>(null)
-  const writing = computed(
-    () => installingNoteTypes.value || sendingToAnki.value || deletingExample.value !== null,
+  const writing = computed<boolean>(
+    () =>
+      syncing.value ||
+      installingNoteTypes.value ||
+      sendingToAnki.value ||
+      deletingExample.value !== null,
   )
   let selectionGeneration = 0
   watch(
@@ -2109,6 +2112,7 @@
     previewLookup?.abort()
     nowMs.value = Date.now()
     if (!hasSelection.value || !ankiConfigured.value) {
+      offlineTarget.value = false
       loadingTargetCard.value = false
       previewLookup = undefined
       targetCardPreview.value = null
@@ -2134,6 +2138,7 @@
       autoTargetNote.value = targetNote
       // Ignore a late response for a card that is no longer the picked one.
       if (pickedTarget.value?.noteId === picked?.noteId) pickedTargetNote.value = pickedNote
+      offlineTarget.value = false
       targetCardError.value = null
       targetCardNoteId.value = targetNote?.noteId ?? null
 
@@ -2160,10 +2165,13 @@
     } catch (err) {
       if (lookup.signal.aborted) return
       pollDelay = Math.min(60000, pollDelay * 2)
-      targetCardPreview.value = null
-      targetCardNoteId.value = null
-      autoTargetNote.value = null
-      pickedTargetNote.value = null
+      offlineTarget.value = err instanceof anki.AnkiUnavailable
+      if (!offlineTarget.value) {
+        targetCardPreview.value = null
+        targetCardNoteId.value = null
+        autoTargetNote.value = null
+        pickedTargetNote.value = null
+      }
       targetCardError.value = err instanceof Error ? err.message : 'Could not reach Anki'
     } finally {
       if (previewLookup === lookup) {
@@ -2178,6 +2186,7 @@
   watch(
     [hasSelection, activePort, () => settings.value.anki.word],
     () => {
+      offlineTarget.value = false
       autoTargetNote.value = null
       pickedTargetNote.value = null
       void updateTargetCardPreview()
@@ -2190,6 +2199,20 @@
   // current. Not in a hidden tab: there it would only be AnkiConnect traffic nobody sees,
   // so the card is checked again as soon as the tab is shown.
   const pageVisible = usePageVisible()
+  const mined = useMined(
+    computed(() => settings.value.anki),
+    computed(() =>
+      JSON.stringify([
+        activePort.value,
+        active.value.session,
+        mediaPath.value,
+        settings.value.display.sentenceCleanRegex,
+        settings.value.display.sentenceCleanRegexEnabled,
+      ]),
+    ),
+    computed(() => primaryMessages.value.map((m) => cleanSentence(m.subtitle))),
+    pageVisible,
+  )
   let targetCardPoll: ReturnType<typeof setInterval> | undefined
   watch(
     () => hasSelection.value && ankiConfigured.value && pageVisible.value,
@@ -2209,8 +2232,7 @@
     previewLookup?.abort()
   })
 
-  const getAudioParams = () => {
-    const media = settings.value.media
+  const getAudioParams = (media = settings.value.media) => {
     return {
       offset_start: media.audioOffsetStart,
       offset_end: media.audioOffsetEnd,
@@ -2218,6 +2240,9 @@
         format: media.audioAdvanced ? media.audioAdvancedExtension : media.audioFormat,
         quality: media.audioQuality,
         filters: media.audioFilters,
+        normalize: media.audioNormalize,
+        fade_in_ms: media.fadeInMs,
+        fade_out_ms: media.fadeOutMs,
         advanced_args: media.audioAdvanced ? media.audioAdvancedArgs : null,
       },
     }
@@ -2293,10 +2318,14 @@
   })
 
   let previewSequence = 0
-  async function requestAudio(first: SubtitleMessage, last?: SubtitleMessage) {
+  async function requestAudio(
+    first: SubtitleMessage,
+    last?: SubtitleMessage,
+    preview?: MediaSettings,
+  ) {
     const sequence = ++previewSequence
     try {
-      const data = await requestMediaFromServer(first, 'audio', last)
+      const data = await requestMediaFromServer(first, 'audio', last, false, preview)
       if (sequence === previewSequence) playAudio(data)
     } catch (err) {
       if (sequence === previewSequence)
@@ -2304,6 +2333,13 @@
     }
   }
 
+  function previewAudio() {
+    const range = getSelectionRange()
+    if (range)
+      void requestAudio(range.first, getSelectedMessages().length > 1 ? range.last : undefined, {
+        ...localMedia.value,
+      })
+  }
   const requestSelectionAudioRange = () => {
     const range = selectionRange.value
     if (!range) return
@@ -2334,19 +2370,17 @@
     void audio.play().catch(release)
   }
 
-  // Fetch/store the audio clip and thumbnail for the selection and return the
-  // resulting field -> value map (e.g. `[sound:...]`, `<img>`). Shared by the
-  // word and sentence card flows; each passes its own audio/image field names.
-  async function buildMediaFields(
+  // Encode before contacting Anki so a failed connection can be retried without mpv.
+  async function prepareMedia(
     primaryMsgs: SubtitleMessage[],
     first: SubtitleMessage | undefined,
     last: SubtitleMessage | undefined,
     mediaId: number,
     audioField: string,
     imageField: string,
-  ): Promise<Record<string, string>> {
-    const fields: Record<string, string> = {}
-    if (!first || !last) return fields
+  ): Promise<Upload[]> {
+    const files: Upload[] = []
+    if (!first || !last) return files
 
     if (primaryMsgs.some((m) => m.sourcePort !== first.sourcePort)) {
       throw new Error('Select subtitles from the same connection.')
@@ -2357,26 +2391,23 @@
       audioField ? requestMediaFromServer(first, 'audio', end) : undefined,
       imageField ? requestMediaFromServer(first, 'thumbnail', end) : undefined,
     ])
-    const store = async (type: 'audio' | 'image', { data, extension }: EncodedMedia) => {
-      const filename = `mpv_subtitleminer_${mediaId}_${Date.now()}.${extension}`
-      try {
-        const stored = await anki.storeMediaFile(filename, data)
-        if (!stored) throw new Error('Anki returned no filename')
-        return stored
-      } catch (err) {
-        throw new Error(
-          `${type === 'audio' ? 'Audio' : 'Screenshot'} upload failed: ${String(err)}`,
-          { cause: err },
-        )
-      }
-    }
-    const [sound, picture] = await Promise.all([
-      audio && store('audio', audio),
-      image && store('image', image),
-    ])
-    if (sound) fields[audioField] = `[sound:${sound}]`
-    if (picture) fields[imageField] = `<img src="${picture}">`
-    return fields
+    const filename = (extension: string) =>
+      `mpv_subtitleminer_${mediaId}_${crypto.randomUUID()}.${extension}`
+    if (audio)
+      files.push({
+        kind: 'audio',
+        data: audio.data,
+        field: audioField,
+        filename: filename(audio.extension),
+      })
+    if (image)
+      files.push({
+        kind: 'image',
+        data: image.data,
+        field: imageField,
+        filename: filename(image.extension),
+      })
+    return files
   }
 
   const joinCleaned = (msgs: SubtitleMessage[], clean: (s: string) => string) =>
@@ -2418,6 +2449,212 @@
     })
   }
 
+  async function upload(files: Upload[]) {
+    const fields: Record<string, string> = {}
+    for (const file of files) {
+      const stored = await anki.storeMediaFile(file.filename, file.data)
+      if (!stored) throw Error('Anki returned no filename')
+      fields[file.field] = file.kind === 'audio' ? `[sound:${stored}]` : `<img src="${stored}">`
+    }
+    return fields
+  }
+
+  async function commitDraft(
+    draft: Draft,
+    manual: boolean,
+    check: () => void,
+    beforeWrite: () => Promise<void> | void,
+    shortcut = false,
+    queued = false,
+  ) {
+    const current = draft.kind === 'word' ? settings.value.anki.word : settings.value.anki.sentence
+    if (JSON.stringify(current) !== JSON.stringify(draft.config))
+      throw Error('Restore the original mining settings before retrying.')
+    const replacing =
+      draft.kind === 'word' && draft.mode !== 'append' ? draft.shown?.noteId : undefined
+    const duplicate = await mined.duplicate(draft.text, queued, replacing)
+    if (duplicate) {
+      if (!manual || shortcut || !window.confirm('This sentence is already in Anki. Add it again?'))
+        throw Error('Already mined. Confirm on the page to add it again.')
+    }
+    check()
+    if (draft.kind === 'sentence') {
+      const { deck, noteType, tags } = draft.config
+      if (!draft.files.length) await anki.getVersion()
+      const fields = { ...draft.fields, ...(await upload(draft.files)) }
+      check()
+      await beforeWrite()
+      check()
+      const id = await anki.addNote(deck, noteType, fields, tags)
+      mined.changed({
+        noteId: id,
+        modelName: noteType,
+        tags,
+        fields: Object.fromEntries(
+          Object.entries(fields).map(([name, value], order) => [name, { value, order }]),
+        ),
+      })
+      return { result: id, message: 'Created sentence card' }
+    }
+    const {
+      sentenceField,
+      secondaryField,
+      audioField,
+      imageField,
+      frontField,
+      noteType,
+      deck,
+      tags,
+    } = draft.config
+    let shown = draft.shown
+    if (!shown) {
+      if (!manual) throw Error('Confirm the destination before sending.')
+      shown = draft.noteId
+        ? await anki.getNote(draft.noteId)
+        : (effectiveTargetNote.value ?? (await anki.getLastNote(noteType, deck)))
+      if (!shown || shown.modelName !== noteType)
+        throw Error('Choose a target word card on the page.')
+      const name = shown.fields[frontField]?.value || shown.noteId
+      if (!confirm(`Send “${draft.text || draft.translation}” to ${name} (note #${shown.noteId})?`))
+        throw Error('Confirm the target to send.')
+    }
+    check()
+    const mode = draft.shown ? draft.mode : defaultExampleMode(shown)
+    const { index, label } = draft
+    const expected = index === null ? undefined : noteExamples(shown)[index]
+    const media = await upload(draft.files)
+    const targetNote = await anki.getNote(shown.noteId)
+    check()
+    if (!targetNote || targetNote.modelName !== shown.modelName)
+      throw Error('Target card removed or changed in Anki.')
+    if (
+      queued &&
+      Object.entries(shown.fields).some(
+        ([key, field]) => targetNote.fields[key]?.value !== field.value,
+      )
+    )
+      throw Error('Target changed in Anki. Review the card and send again manually.')
+    const fieldUpdates: Record<string, string> = {}
+    let successMessage: string
+    if (alignmentWarning(targetNote)) throw new Error(alignmentWarning(targetNote))
+    if (mode === 'overwrite') {
+      const examples = noteExamples(targetNote)
+      const old = index === null ? undefined : examples[index]
+      if (index === null || !old) {
+        throw new Error(
+          index === null
+            ? 'Choose which example to overwrite'
+            : `Example #${index + 1} is no longer on the card`,
+        )
+      }
+      if (JSON.stringify(expected) !== JSON.stringify(old))
+        throw new Error('Example changed in Anki. Review it before overwriting.')
+      const sentence = draft.text ? escapeHtml(draft.text) : ''
+      const translation = draft.translation ? escapeHtml(draft.translation) : ''
+      // Keep the old example's highlighting (e.g. the bold looked-up word) where the
+      // same text recurs; otherwise highlight it as a newly added example would be.
+      const kept = preserveHtmlTags(old.sentence, sentence)
+      const sentenceHtml =
+        kept !== sentence || !sentence ? kept : highlightInExample(targetNote, sentence)
+      Object.assign(
+        fieldUpdates,
+        overwriteExample(noteFieldGetter(targetNote), settings.value.anki.word, index, {
+          sentence: sentenceHtml,
+          translation,
+          audio: audioField ? (media[audioField] ?? '') : '',
+          image: imageField ? (media[imageField] ?? '') : '',
+        }),
+      )
+      successMessage = `Overwrote example #${index + 1}${label ? ` on “${label}”` : ''}`
+    } else if (mode === 'append') {
+      Object.assign(
+        fieldUpdates,
+        buildAppendUpdates(
+          targetNote,
+          draft.text ? draft.text : '',
+          draft.translation ? draft.translation : '',
+          audioField ? (media[audioField] ?? '') : '',
+          imageField ? (media[imageField] ?? '') : '',
+        ),
+      )
+      successMessage = `Added example #${exampleCount(targetNote) + 1}${label ? ` to “${label}”` : ''}`
+    } else {
+      if (sentenceField && draft.text) {
+        // Keep Yomitan's bold on the looked-up word, or bold the card's front when the
+        // sentence has none, the same as for further examples.
+        fieldUpdates[sentenceField] = highlightInExample(targetNote, escapeHtml(draft.text))
+      }
+
+      if (secondaryField && draft.translation) {
+        const existing = targetNote.fields[secondaryField]?.value ?? ''
+        fieldUpdates[secondaryField] = preserveHtmlTags(existing, escapeHtml(draft.translation))
+      }
+
+      Object.assign(fieldUpdates, media)
+      successMessage = `Filled${label ? ` “${label}”` : ' the card'} with this sentence`
+    }
+
+    if (Object.keys(fieldUpdates).length === 0) throw Error('No mapped fields to write.')
+
+    if (
+      mode === 'fill' &&
+      alignmentIssue(
+        (field) => fieldUpdates[field] ?? noteFieldGetter(targetNote)(field),
+        settings.value.anki.word,
+      )
+    ) {
+      throw new Error(
+        'Filling would misalign existing examples. Choose an example to overwrite instead.',
+      )
+    }
+
+    if (
+      mode === 'fill' &&
+      Object.keys(fieldUpdates).some(
+        (field) => noteFieldGetter(shown)(field) !== noteFieldGetter(targetNote)(field),
+      )
+    ) {
+      throw new Error('Card fields changed in Anki. Review them before filling.')
+    }
+    await beforeWrite()
+    check()
+    const change = await writeFields(targetNote, fieldUpdates, successMessage)
+    if (!change) throw Error('No field changes.')
+    void updateTargetCardPreview(true)
+    if (tags.length > 0) {
+      // The fields are already committed at this point, so a tagging
+      // failure must not be reported as a failed send (which would invite
+      // a duplicate re-send); warn and continue to the success path.
+      try {
+        await anki.addTags([targetNote.noteId], tags.join(' '))
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'unknown error'
+        toast.warning(`Card updated, but adding tags failed: ${reason}`)
+      }
+    }
+    return { result: change, message: successMessage }
+  }
+
+  const offline = useOfflineQueue(
+    toast,
+    () => writing.value,
+    async (draft, manual, beforeWrite) => {
+      const { message, result } = await commitDraft(
+        draft,
+        manual,
+        guardSettings(),
+        beforeWrite,
+        false,
+        true,
+      )
+      toast.success(message, { undoId: typeof result === 'number' ? undefined : result.id })
+    },
+  )
+  const { pending, syncing } = offline
+  function review(id: string, reason: string) {
+    if (!reason || confirm(reason + '\n\nRetry this change now?')) void offline.retry(id)
+  }
+
   async function mineFromMpv(port: number, ids: JsonValue[], started: number) {
     // A suspended tab can deliver a keypress long after the target card has changed.
     if (Date.now() - started > 10000) return 'Shortcut expired. Check the mining page.'
@@ -2431,7 +2668,7 @@
   }
   const sendSelectionToAnki = async (
     shortcut?: [SubtitleMessage[], SubtitleMessage[]],
-    started = Date.now(),
+    pressedAt = Date.now(),
   ) => {
     if (!ankiConfigured.value) return 'Configure the word note type on the mining page'
     let successMessage = ''
@@ -2439,41 +2676,44 @@
       'Failed to add to Anki',
       (count) => successMessage || `Added ${count} subtitle(s) to Anki`,
       async ({ primaryMsgs, secondaryMsgs, first, last, mediaId }) => {
-        const { sentenceField, secondaryField, audioField, imageField } = settings.value.anki.word
-
+        const config = settings.value.anki.word
+        const { audioField, imageField, noteType, deck, frontField } = config
         const picked = pickedTarget.value
         const checkSettings = guardSettings()
         const generation = selectionGeneration
-        const { noteType, deck, frontField } = settings.value.anki.word
-        // Without a selection the page does not poll Anki. Resolve the target once, under the write lock.
         const lookup = shortcut && !hasSelection.value
-        const shown = lookup
-          ? picked
-            ? await anki.getNote(picked.noteId)
-            : await anki.getLastNote(noteType, deck)
-          : effectiveTargetNote.value
+        let shown = effectiveTargetNote.value
+        if (lookup) {
+          try {
+            shown = picked
+              ? await anki.getNote(picked.noteId)
+              : await anki.getLastNote(noteType, deck)
+            if (!shown) throw Error('No matching card in Anki.')
+          } catch (err) {
+            if (!(err instanceof anki.AnkiUnavailable)) throw err
+            shown = null
+          }
+        }
         checkSettings()
         if (lookup && (generation !== selectionGeneration || picked !== pickedTarget.value))
-          throw new Error('Target changed. Check the mining page.')
-        if (lookup && !shown) throw new Error('No matching card in Anki.')
-        if (!shown || (picked && picked.noteId !== shown.noteId))
-          throw new Error('Wait for the target card to load.')
-        if (alignmentWarning(shown)) throw new Error(alignmentWarning(shown))
+          throw Error('Target changed. Check the mining page.')
+        if (!shown && !lookup && !offlineTarget.value)
+          throw Error('Wait for the target card to load.')
+        if (shown && picked && picked.noteId !== shown.noteId)
+          throw Error('Wait for the target card to load.')
+        if (shown && alignmentWarning(shown)) throw Error(alignmentWarning(shown))
         const mode = lookup ? defaultExampleMode(shown) : exampleMode.value
         const index = lookup ? null : overwriteIndex.value
-        const expected = index === null ? undefined : noteExamples(shown)[index]
         const label =
           picked?.label ??
           (lookup
-            ? shown.fields[frontField]?.value.replace(/<[^>]*>/g, '').slice(0, 50)
+            ? shown?.fields[frontField]?.value.replace(/<[^>]*>/g, '').slice(0, 50)
             : targetCardPreview.value) ??
           ''
-        const tags = [...settings.value.anki.word.tags]
-
         // The age limit guards the automatic "newest card" choice against adding to a
         // stale card by accident; a card picked by hand is used whatever its age.
         const maxAgeMinutes = settings.value.anki.word.maxCardAgeMinutes ?? 5
-        if (!picked && maxAgeMinutes > 0) {
+        if (shown && !picked && maxAgeMinutes > 0) {
           const thresholdMs = maxAgeMinutes * 60000
 
           if (Date.now() - shown.noteId > thresholdMs) {
@@ -2482,143 +2722,59 @@
             )
           }
         }
-
-        const fieldUpdates: Record<string, string> = {}
-        const media = await buildMediaFields(
-          primaryMsgs,
-          first,
-          last,
-          mediaId,
-          audioField,
-          imageField,
-        )
-        checkSettings()
-        const targetNote = await anki.getNote(shown.noteId)
-        checkSettings()
-        if (!targetNote || targetNote.modelName !== shown.modelName)
-          throw new Error('Target card removed or changed in Anki.')
-        if (alignmentWarning(targetNote)) throw new Error(alignmentWarning(targetNote))
-        if (mode === 'overwrite') {
-          const examples = noteExamples(targetNote)
-          const old = index === null ? undefined : examples[index]
-          if (index === null || !old) {
-            throw new Error(
-              index === null
-                ? 'Choose which example to overwrite'
-                : `Example #${index + 1} is no longer on the card`,
-            )
+        const draft: Draft = {
+          kind: 'word',
+          config,
+          shown,
+          noteId: picked?.noteId,
+          mode,
+          index,
+          label,
+          text: joinCleaned(primaryMsgs, cleanSentence),
+          translation: joinCleaned(secondaryMsgs, cleanSecondary),
+          files: await prepareMedia(primaryMsgs, first, last, mediaId, audioField, imageField),
+        }
+        const check = () => {
+          checkSettings()
+          if (
+            shortcut &&
+            (Date.now() - pressedAt > 270000 ||
+              !first ||
+              activePort.value !== first.sourcePort ||
+              !ws.connectedPorts.value.includes(first.sourcePort) ||
+              !primaryMessages.value.some((m) => m.uid === first?.uid))
+          )
+            throw new Error('Shortcut expired or video changed. Check the mining page.')
+        }
+        check()
+        if (!shown) return offline.save(draft, false)
+        let started = false
+        try {
+          const saved = await commitDraft(
+            draft,
+            true,
+            check,
+            () => {
+              started = true
+            },
+            !!shortcut,
+          )
+          successMessage = saved.message
+          if (
+            generation === selectionGeneration &&
+            picked === pickedTarget.value &&
+            mode === exampleMode.value &&
+            index === overwriteIndex.value
+          ) {
+            if (picked) pickedTarget.value = null
+            exampleModeOverride.value = null
+            overwriteIndex.value = null
           }
-          if (JSON.stringify(expected) !== JSON.stringify(old))
-            throw new Error('Example changed in Anki. Review it before overwriting.')
-          const sentence =
-            primaryMsgs.length > 0 ? escapeHtml(joinCleaned(primaryMsgs, cleanSentence)) : ''
-          const translation =
-            secondaryMsgs.length > 0 ? escapeHtml(joinCleaned(secondaryMsgs, cleanSecondary)) : ''
-          // Keep the old example's highlighting (e.g. the bold looked-up word) where the
-          // same text recurs; otherwise highlight it as a newly added example would be.
-          const kept = preserveHtmlTags(old.sentence, sentence)
-          const sentenceHtml =
-            kept !== sentence || !sentence ? kept : highlightInExample(targetNote, sentence)
-          Object.assign(
-            fieldUpdates,
-            overwriteExample(noteFieldGetter(targetNote), settings.value.anki.word, index, {
-              sentence: sentenceHtml,
-              translation,
-              audio: audioField ? (media[audioField] ?? '') : '',
-              image: imageField ? (media[imageField] ?? '') : '',
-            }),
-          )
-          successMessage = `Overwrote example #${index + 1}${label ? ` on “${label}”` : ''}`
-        } else if (mode === 'append') {
-          Object.assign(
-            fieldUpdates,
-            buildAppendUpdates(
-              targetNote,
-              primaryMsgs.length > 0 ? joinCleaned(primaryMsgs, cleanSentence) : '',
-              secondaryMsgs.length > 0 ? joinCleaned(secondaryMsgs, cleanSecondary) : '',
-              audioField ? (media[audioField] ?? '') : '',
-              imageField ? (media[imageField] ?? '') : '',
-            ),
-          )
-          successMessage = `Added example #${exampleCount(targetNote) + 1}${label ? ` to “${label}”` : ''}`
-        } else {
-          if (sentenceField && primaryMsgs.length > 0) {
-            // Keep Yomitan's bold on the looked-up word, or bold the card's front when the
-            // sentence has none, the same as for further examples.
-            fieldUpdates[sentenceField] = highlightInExample(
-              targetNote,
-              escapeHtml(joinCleaned(primaryMsgs, cleanSentence)),
-            )
-          }
-
-          if (secondaryField && secondaryMsgs.length > 0) {
-            const existing = targetNote.fields[secondaryField]?.value ?? ''
-            fieldUpdates[secondaryField] = preserveHtmlTags(
-              existing,
-              escapeHtml(joinCleaned(secondaryMsgs, cleanSecondary)),
-            )
-          }
-
-          Object.assign(fieldUpdates, media)
-          successMessage = `Filled${label ? ` “${label}”` : ' the card'} with this sentence`
+          return saved.result
+        } catch (error) {
+          if (error instanceof anki.AnkiUnavailable) return offline.save(draft, started)
+          throw error
         }
-
-        if (Object.keys(fieldUpdates).length === 0) return null
-
-        if (
-          mode === 'fill' &&
-          alignmentIssue(
-            (field) => fieldUpdates[field] ?? noteFieldGetter(targetNote)(field),
-            settings.value.anki.word,
-          )
-        ) {
-          throw new Error(
-            'Filling would misalign existing examples. Choose an example to overwrite instead.',
-          )
-        }
-
-        if (
-          mode === 'fill' &&
-          Object.keys(fieldUpdates).some(
-            (field) => noteFieldGetter(shown)(field) !== noteFieldGetter(targetNote)(field),
-          )
-        ) {
-          throw new Error('Card fields changed in Anki. Review them before filling.')
-        }
-        if (
-          shortcut &&
-          (Date.now() - started > 270000 ||
-            !first ||
-            activePort.value !== first.sourcePort ||
-            !ws.connectedPorts.value.includes(first.sourcePort) ||
-            !primaryMessages.value.some((m) => m.uid === first?.uid))
-        )
-          throw new Error('Shortcut expired or video changed. Check the mining page.')
-        const change = await writeFields(targetNote, fieldUpdates, successMessage)
-        if (!change) return null
-        if (
-          generation === selectionGeneration &&
-          picked === pickedTarget.value &&
-          mode === exampleMode.value &&
-          index === overwriteIndex.value
-        ) {
-          if (picked) pickedTarget.value = null
-          exampleModeOverride.value = null
-          overwriteIndex.value = null
-        }
-        void updateTargetCardPreview(true)
-        if (tags.length > 0) {
-          // The fields are already committed at this point, so a tagging
-          // failure must not be reported as a failed send (which would invite
-          // a duplicate re-send); warn and continue to the success path.
-          try {
-            await anki.addTags([targetNote.noteId], tags.join(' '))
-          } catch (err) {
-            const reason = err instanceof Error ? err.message : 'unknown error'
-            toast.warning(`Card updated, but adding tags failed: ${reason}`)
-          }
-        }
-        return change
       },
       shortcut,
     )
@@ -2637,16 +2793,8 @@
       'Failed to create sentence card',
       (count) => `Created sentence card from ${count} subtitle(s)`,
       async ({ primaryMsgs, secondaryMsgs, first, last, mediaId }) => {
-        const {
-          deck,
-          noteType,
-          primaryField,
-          secondaryField,
-          audioField,
-          imageField,
-          metadataField,
-          tags,
-        } = settings.value.anki.sentence
+        const { primaryField, secondaryField, audioField, imageField, metadataField } =
+          settings.value.anki.sentence
 
         const checkSettings = guardSettings()
         const fields: Record<string, string> = {}
@@ -2664,13 +2812,25 @@
           if (metadata) fields[metadataField] = escapeHtml(metadata)
         }
 
-        Object.assign(
+        const draft: Draft = {
+          kind: 'sentence',
+          config: settings.value.anki.sentence,
+          text: joinCleaned(primaryMsgs, cleanSentence),
           fields,
-          await buildMediaFields(primaryMsgs, first, last, mediaId, audioField, imageField),
-        )
-
+          files: await prepareMedia(primaryMsgs, first, last, mediaId, audioField, imageField),
+        }
         checkSettings()
-        return await anki.addNote(deck, noteType, fields, tags)
+        let started = false
+        try {
+          return (
+            await commitDraft(draft, true, checkSettings, () => {
+              started = true
+            })
+          ).result
+        } catch (error) {
+          if (error instanceof anki.AnkiUnavailable) return offline.save(draft, started)
+          throw error
+        }
       },
     )
   }
@@ -2690,6 +2850,7 @@
     type: MediaKind,
     end?: SubtitleMessage,
     lowPriority = false,
+    preview?: MediaSettings,
   ): Promise<EncodedMedia> {
     if (
       msg.session !== sourceFor(msg.sourcePort).session ||
@@ -2697,12 +2858,12 @@
     )
       throw new Error('Subtitle source changed.')
     const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
-    const params = type === 'thumbnail' ? getImageParams(frame) : getAudioParams()
+    const params = type === 'thumbnail' ? getImageParams(frame) : getAudioParams(preview)
     const config = JSON.stringify(params)
     const cacheKey = `${type}|${msg.uid}|${end?.id ?? ''}|${config}|${frame ?? ''}`
     const cached = mediaCache.get(cacheKey)
     if (cached) {
-      if (!end) msg[type] = cached.media
+      if (!end && !preview) msg[type] = cached.media
       return cached.media
     }
     const image = 'image_config' in params
@@ -2722,7 +2883,7 @@
       ? 'image/' + (extension === 'jpg' ? 'jpeg' : extension)
       : (audioTypes[extension] ?? 'audio/' + extension)
     const kind = type === 'audio' && end ? 'audio_range' : type
-    const key = mediaRequestKey(msg, type, end)
+    const key = mediaRequestKey(msg, type, end) + (preview ? config : '')
     const raw = await mediaRequests.request(
       key,
       msg.sourcePort,
@@ -2742,7 +2903,7 @@
     if (existing) return existing.media
     const data = raw.slice(0, raw.size, mime)
     const result: EncodedMedia = { data, extension }
-    if (sourceFor(msg.sourcePort).messages.some((m) => m.uid === msg.uid)) {
+    if (!preview && sourceFor(msg.sourcePort).messages.some((m) => m.uid === msg.uid)) {
       if (!end && image) result.url = URL.createObjectURL(data)
       mediaCache.set(cacheKey, { data, media: result, line: end ? undefined : { msg, type } })
       if (!end) msg[type] = result
@@ -2879,6 +3040,28 @@
         <button class="btn" type="button" @click="ws.connect">Connect</button>
         <button class="btn ghost" type="button" @click="ws.disconnect">Disconnect</button>
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
+        <details v-if="pending.length" class="recent">
+          <summary class="btn">{{ pending.length }} pending</summary>
+          <div class="recent-list">
+            <small
+              >Pending changes and media are saved in this browser. Safe retries run every 15
+              seconds while this page is visible.</small
+            >
+            <div v-for="entry in pending" :key="entry.id">
+              <span
+                >{{ entry.label }}<br /><small>{{
+                  entry.reason || 'Waiting for Anki'
+                }}</small></span
+              >
+              <button class="btn" :disabled="writing" @click="review(entry.id, entry.reason)">
+                {{ entry.reason ? 'Review' : 'Retry' }}
+              </button>
+              <button class="btn" :disabled="writing" @click="offline.discard(entry.id)">
+                Discard
+              </button>
+            </div>
+          </div>
+        </details>
         <details v-if="recent.length" class="recent">
           <summary class="btn">Recent changes</summary>
           <div class="recent-list">
@@ -3101,9 +3284,12 @@
               "
               @mouseleave="hoveredBlock = null"
             >
-              <span
-                class="tl-text"
-                :style="{ fontSize: settings.display.subtitleFontSize + '%' }"
+              <span class="tl-text" :style="{ fontSize: settings.display.subtitleFontSize + '%' }"
+                ><strong
+                  v-if="mined.marked(cleanSentence(message.subtitle))"
+                  title="Already mined"
+                  style="color: #69dbab"
+                  >✓ </strong
                 >{{ cleanSentence(message.subtitle) }}</span
               >
               <div class="tl-actions">
@@ -3313,7 +3499,11 @@
         <button
           class="selection-btn send-btn"
           :disabled="
-            writing || !!targetWarning || !ankiConfigured || !hasSelection || !effectiveTargetNote
+            writing ||
+            !!targetWarning ||
+            !ankiConfigured ||
+            !hasSelection ||
+            (!effectiveTargetNote && !offlineTarget)
           "
           :title="
             !ankiConfigured
@@ -3324,7 +3514,8 @@
           "
           @click="sendSelectionToAnki()"
         >
-          Add to word card<template v-if="pickedTarget">: {{ pickedTarget.label }}</template
+          {{ offlineTarget ? 'Queue word card' : 'Add to word card'
+          }}<template v-if="pickedTarget">: {{ pickedTarget.label }}</template
           ><template v-else-if="targetCardPreview">: {{ targetCardPreview }}</template>
         </button>
         <button
@@ -3410,6 +3601,41 @@
                 <div class="section-header">
                   <h3>Setup checklist</h3>
                 </div>
+                <fieldset class="card-style">
+                  <legend>Card style for the next installation</legend>
+                  <label
+                    >Accent
+                    <input
+                      type="color"
+                      :value="localStyle.accent || '#d9480f'"
+                      @input="localStyle.accent = ($event.target as HTMLInputElement).value"
+                  /></label>
+                  <label
+                    >Base font (px)
+                    <input v-model.number="localStyle.fontSize" type="number" min="12" max="36"
+                  /></label>
+                  <label
+                    ><input v-model="localStyle.showExamples" type="checkbox" /> Examples on word
+                    fronts</label
+                  >
+                  <button
+                    type="button"
+                    class="btn"
+                    @click="localStyle = { ...defaultSettings.cardStyle }"
+                  >
+                    Defaults
+                  </button>
+                  <button type="button" class="btn" :disabled="writing" @click="installNoteTypes">
+                    Install / update styles
+                  </button>
+                  <small
+                    :style="{
+                      color: localStyle.accent || '#ff922b',
+                      fontSize: localStyle.fontSize + 'px',
+                    }"
+                    >Example · 例文</small
+                  >
+                </fieldset>
                 <SetupChecklist
                   :mpv-status="ws.status.value"
                   :mpv-ports="ws.connectedPorts.value"
@@ -3943,7 +4169,12 @@
                 <div class="section-header">
                   <h3>Media configuration</h3>
                 </div>
-                <MediaConfiguration v-model="localMedia" :default-settings="defaultSettings" />
+                <MediaConfiguration
+                  v-model="localMedia"
+                  :can-preview="selectedMessages.size > 0"
+                  :default-settings="defaultSettings"
+                  @preview="previewAudio"
+                />
               </section>
             </div>
           </div>
@@ -5378,6 +5609,19 @@
     color: #7e8898;
     padding: 10px 12px;
     border-radius: 6px;
+  }
+  .card-style {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex-wrap: wrap;
+    border: 1px solid #38404a;
+    border-radius: 8px;
+    margin-bottom: 14px;
+    padding: 14px;
+  }
+  .card-style input[type='number'] {
+    width: 72px;
   }
 
   .error-text {

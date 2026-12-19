@@ -8,6 +8,9 @@ export interface MediaSettings {
   audioFormat: 'opus' | 'mp3'
   audioQuality: number
   audioFilters: string
+  audioNormalize: boolean
+  fadeInMs: number
+  fadeOutMs: number
   imageSize: string
   imageAdvanced: boolean
   imageAdvancedArgs: string
@@ -73,7 +76,13 @@ export interface DisplaySettings {
   primaryColumnFraction: number
 }
 
+export interface CardStyle {
+  accent: string
+  fontSize: number
+  showExamples: boolean
+}
 export interface Settings {
+  cardStyle: CardStyle
   anki: AnkiSettings
   connection: ConnectionSettings
   media: MediaSettings
