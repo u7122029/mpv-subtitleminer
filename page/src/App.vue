@@ -60,6 +60,7 @@
   import { suggestYomitanMarker } from './utils/yomitanMarkers'
   import { formatAge, formatTimestamp } from './utils/time'
   import { connectionPorts, pickActivePort, servingPort } from './utils/ports'
+  import { MediaCache } from './utils/mediaCache'
 
   const DEFAULT_PORTS = [61777, 61778, 61779, 61780, 61781]
 
@@ -654,6 +655,7 @@
 
     if (mediaSettingsChanged) {
       mediaRequests.cancel('media settings changed')
+      mediaCache.clear()
       for (const source of sources.values())
         for (const msg of source.messages) {
           msg.audio = undefined
@@ -699,6 +701,25 @@
   const mainRef = ref<HTMLElement | null>(null)
   const mediaRequests = useMediaRequests((payload, port) => ws.send(payload, port))
   const { loadingMedia } = mediaRequests
+
+  // Encoded media, by line (or line range) and encoding settings: previews, prefetches and
+  // sends all share it. Within a budget of base64 text, the least recently used goes
+  // first. A single line's entry is also shown on the line (its audio/screenshot buttons),
+  // so evicting it clears that too.
+  const MEDIA_CACHE_CHARS = 48_000_000
+  type MediaKind = 'audio' | 'thumbnail'
+  interface CachedMedia {
+    data: string
+    media: EncodedMedia
+    line?: { msg: SubtitleMessage; type: MediaKind }
+  }
+  const mediaCache = new MediaCache<CachedMedia>(MEDIA_CACHE_CHARS, (_key, entry) => {
+    const line = entry.line
+    if (line && line.msg[line.type]?.data === entry.media.data) line.msg[line.type] = undefined
+  })
+  // Keys are `kind|line uid|end line id|settings`.
+  const cachedLineUid = (key: string) => key.split('|')[1] ?? ''
+  const forgetLineMedia = (uid: string) => mediaCache.deleteWhere((k) => cachedLineUid(k) === uid)
   // Floating screenshot preview: anchored to the hovered block's screenshot button. Rendered
   // via Teleport so it isn't clipped by the block's overflow. Shows once the thumbnail loads.
   const thumbHover = ref<{ uid: string; top: number; left: number } | null>(null)
@@ -1150,6 +1171,7 @@
   function resetRows(port: number, resetPlayback = true) {
     const source = sourceFor(port)
     mediaRequests.cancel('subtitles cleared', port)
+    mediaCache.deleteWhere((k) => cachedLineUid(k).startsWith(`${port}-`))
     source.messages = []
     source.selected.clear()
     source.secondarySelected.clear()
@@ -1170,6 +1192,7 @@
       source.selected.delete(removed.uid)
       source.secondarySelected.delete(removed.uid)
       clearThumbHover(removed.uid)
+      forgetLineMedia(removed.uid)
     }
   }
 
@@ -2605,10 +2628,20 @@
     )
   }
 
+  // The in-flight request key for some media: one line, or a range from `msg` to `end`.
+  function mediaRequestKey(msg: SubtitleMessage, type: MediaKind, end?: SubtitleMessage) {
+    const kind = type === 'audio' && end ? 'audio_range' : type
+    const prefix = kind === 'thumbnail' ? 'thumb' : kind
+    return `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}`
+  }
+
+  // `lowPriority`: a prefetch. The server runs those one at a time behind everything else,
+  // and the request can be abandoned (see prefetchSelection).
   async function requestMediaFromServer(
     msg: SubtitleMessage,
-    type: 'audio' | 'thumbnail',
+    type: MediaKind,
     end?: SubtitleMessage,
+    lowPriority = false,
   ): Promise<EncodedMedia> {
     if (
       msg.session !== sourceFor(msg.sourcePort).session ||
@@ -2617,7 +2650,9 @@
       throw new Error('Subtitle source changed.')
     const params = type === 'thumbnail' ? getImageParams() : getAudioParams()
     const config = JSON.stringify(params)
-    if (!end && msg[type]?.config === config) return msg[type]
+    const cacheKey = `${type}|${msg.uid}|${end?.id ?? ''}|${config}`
+    const cached = mediaCache.get(cacheKey)
+    if (cached) return cached.media
     const image = 'image_config' in params
     const extension =
       (image ? params.image_config.format : params.audio_config.format)
@@ -2635,8 +2670,7 @@
       ? 'image/' + (extension === 'jpg' ? 'jpeg' : extension)
       : (audioTypes[extension] ?? 'audio/' + extension)
     const kind = type === 'audio' && end ? 'audio_range' : type
-    const prefix = kind === 'thumbnail' ? 'thumb' : kind
-    const key = `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}`
+    const key = mediaRequestKey(msg, type, end)
     const data = await mediaRequests.request(
       key,
       msg.sourcePort,
@@ -2649,11 +2683,60 @@
       },
       (end ?? msg).sub_end - msg.sub_start,
       'image_config' in params && params.image_config.is_animated,
+      lowPriority,
     )
     const result = { data, config, extension, mime }
-    if (!end) msg[type] = result
+    // Not for a line that has since left the timeline (or been cleared).
+    if (sourceFor(msg.sourcePort).messages.some((m) => m.uid === msg.uid)) {
+      mediaCache.set(cacheKey, { data, media: result, line: end ? undefined : { msg, type } })
+      if (!end) msg[type] = result
+    }
     return result
   }
+
+  // ── Prefetch: encode the selection's media while paused ──────────────────────────────────
+  // Lines are usually selected with playback paused, just before sending them to Anki. Once
+  // the selection has been still for PREFETCH_DELAY_MS, the screenshot and audio that a
+  // send would use are requested quietly, so they're usually ready when Send is pressed.
+  // Changing the selection abandons them (the server stops encoding).
+  const PREFETCH_DELAY_MS = 600
+  let prefetchTimer: ReturnType<typeof setTimeout> | undefined
+  let prefetchKeys: string[] = []
+
+  function prefetchSelection() {
+    const range = getSelectionRange()
+    const primary = getSelectedMessages()
+    if (!range || playbackPaused.value !== true) return
+    if (primary.some((m) => m.sourcePort !== range.first.sourcePort)) return
+    // The same first/end line that buildMediaFields uses.
+    const end = primary.length > 1 ? range.last : undefined
+    const { word, sentence } = settings.value.anki
+    const wanted: Record<MediaKind, boolean> = {
+      audio: !!(word.audioField || sentence.audioField),
+      thumbnail: !!(word.imageField || sentence.imageField),
+    }
+    for (const type of ['audio', 'thumbnail'] as const) {
+      if (!wanted[type]) continue
+      prefetchKeys.push(mediaRequestKey(range.first, type, end))
+      void requestMediaFromServer(range.first, type, end, true).catch(() => {})
+    }
+  }
+
+  function schedulePrefetch() {
+    clearTimeout(prefetchTimer)
+    if (playbackPaused.value === true && selectedMessages.value.size > 0)
+      prefetchTimer = setTimeout(prefetchSelection, PREFETCH_DELAY_MS)
+  }
+
+  // A different selection no longer needs the old one's media.
+  watch([selectedMessages, activePort], () => {
+    for (const key of prefetchKeys) mediaRequests.abandon(key)
+    prefetchKeys = []
+    schedulePrefetch()
+  })
+  // Pausing with lines already selected prefetches too; resuming lets running ones finish.
+  watch(playbackPaused, schedulePrefetch)
+  onBeforeUnmount(() => clearTimeout(prefetchTimer))
 </script>
 
 <template>
