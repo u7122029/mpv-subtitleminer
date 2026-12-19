@@ -122,6 +122,22 @@ The page receives binary media over a local WebSocket and converts it to base64 
 
 </details>
 
+## How it works
+
+The Lua script starts a local Rust server for each mpv window. The server streams dialogue and playback updates to the browser. When you send a card, the page requests any selected media and writes the result through AnkiConnect.
+
+```mermaid
+flowchart TD
+    player["mpv + Lua script"] <-->|IPC| server["Local Rust server"]
+    server <-->|Media extraction| encoder["ffmpeg"]
+    server <-->|HTTP and WebSocket| page["Browser timeline"]
+    page <-->|Pending sends| queue[("IndexedDB")]
+    page <-->|Notes and media| addon["AnkiConnect"]
+    addon <--> anki["Anki collection"]
+```
+
+If AnkiConnect is unavailable, the browser can [save pending sends](docs/offline-mining.md) with their media. Return to the same browser profile and address to resume.
+
 ## Documentation
 
 | I want to… | Guide |
@@ -130,7 +146,8 @@ The page receives binary media over a local WebSocket and converts it to base64 
 | Save vocabulary or dialogue | [Word mining](docs/word-mining.md) · [Sentence mining](docs/sentence-mining.md) · [Anki field mappings](anki/README.md) |
 | Edit examples, undo changes or recover a send | [Card management](docs/card-management.md) · [Offline mining](docs/offline-mining.md) |
 | Change how the player works | [Subtitle languages](docs/subtitle-configuration.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Media settings](docs/media-settings.md) |
-| Build or test a change | [Development](docs/development.md) |
+| Build or submit a change | [Development](docs/development.md) · [Contributing](CONTRIBUTING.md) |
+| See what changed between releases | [Changelog](CHANGELOG.md) |
 | Check what’s supported or fix a problem | [Frequently asked questions](docs/faq.md) · [Troubleshooting guide](docs/troubleshooting.md) |
 
 ## Troubleshooting
