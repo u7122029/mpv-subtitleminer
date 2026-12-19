@@ -1,3 +1,7 @@
+# Store and check out text files with LF everywhere, whatever core.autocrlf is set to,
+# so Prettier, rustfmt and ShellCheck see the same files locally as in CI.
+* text=auto eol=lf
+
 *.vue linguist-detectable=false
 *.js linguist-detectable=false
 *.sh text eol=lf

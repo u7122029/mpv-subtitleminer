@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -275,6 +275,9 @@ struct SharedState {
     update_events: broadcast::Sender<String>,
     /// Set while an update runs, so a second click doesn't start another installer.
     updating: AtomicBool,
+    /// The newest subtitle id when a page last pressed Clear. History replays (a page
+    /// reloading or reconnecting) never go back past it, so cleared lines stay cleared.
+    cleared_through: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -302,6 +305,7 @@ impl SharedState {
             info,
             update_events: broadcast::channel(16).0,
             updating: AtomicBool::new(false),
+            cleared_through: AtomicU64::new(0),
         })
     }
 }
@@ -698,6 +702,21 @@ async fn handle_mpv(
     }
 }
 
+/// The newest PAGE_WINDOW lines after `after`, oldest first, and whether older ones were
+/// left out.
+fn rows_after(history: &BTreeMap<u64, Subtitle>, after: u64) -> (Vec<Subtitle>, bool) {
+    let mut rows: Vec<_> = history
+        .range((after + 1)..)
+        .rev()
+        .take(PAGE_WINDOW + 1)
+        .map(|(_, sub)| sub.clone())
+        .collect();
+    let truncated = rows.len() > PAGE_WINDOW;
+    rows.truncate(PAGE_WINDOW);
+    rows.reverse();
+    (rows, truncated)
+}
+
 fn subtitle_message(sub: &Subtitle) -> serde_json::Value {
     serde_json::json!({
         "type": "subtitle", "id": sub.id, "subtitle": sub.text,
@@ -798,13 +817,8 @@ async fn handle_client(
                         subtitle_rx = subtitle_rx.resubscribe();
                         let path = state.current_media_path.read().await.clone();
                         let tracks = state.current_tracks.read().await.message();
-                        let mut rows: Vec<_> = history
-                            .range((last_sent + 1)..).rev().take(PAGE_WINDOW + 1)
-                            .map(|(_, sub)| sub.clone()).collect();
+                        let (rows, truncated) = rows_after(&history, last_sent);
                         drop(history);
-                        let truncated = rows.len() > PAGE_WINDOW;
-                        rows.truncate(PAGE_WINDOW);
-                        rows.reverse();
                         let notice = serde_json::json!({"type":"lagged","count":count,"truncated":truncated});
                         ws_tx.send(Message::Text(notice.to_string().into())).await?;
                         if let Some(path) = path {
@@ -849,7 +863,9 @@ async fn handle_client(
                 let Some(msg) = incoming else { return Ok(()) };
                 let msg = msg?;
                 if let Message::Text(text) = msg {
-                    if let Some(response) = handle_request(&text, id, local, &state, &mut jobs).await {
+                    if let Some(response) =
+                        handle_request(&text, id, local, &state, &mut jobs, &mut last_sent).await
+                    {
                         ws_tx.send(Message::Text(response.into())).await?;
                     }
                 } else if msg.is_close() {
@@ -886,6 +902,10 @@ enum ProtocolRequest {
     /// The UI "clear" button: reset the dedup set so already-seen subtitles can
     /// stream in again (e.g. after clearing the screen and seeking back).
     Clear,
+    /// Sent by the page once connected: the current file's lines newer than `after_id`
+    /// (the newest it already has from this server session, 0 after a reload), so a
+    /// reloaded or reconnected page doesn't start with an empty timeline.
+    History { after_id: Option<u64> },
     /// Scrubbing the playhead on the timeline's ruler. `exact` is false while dragging
     /// (keyframe seeks keep up with the pointer) and true on release.
     Seek { time: f64, exact: Option<bool> },
@@ -993,6 +1013,9 @@ async fn handle_request(
     local: bool,
     state: &Arc<SharedState>,
     jobs: &mut JoinSet<String>,
+    // The newest subtitle id sent to this client; a history reply moves it on so the
+    // same lines aren't sent again live.
+    last_sent: &mut u64,
 ) -> Option<String> {
     let payload: serde_json::Value = serde_json::from_str(text).ok()?;
     let request_id = payload["request_id"].clone();
@@ -1015,8 +1038,33 @@ async fn handle_request(
         ProtocolRequest::Update { version } => start_update(client_id, local, version, state),
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
+            let newest = state.subtitles.read().await.keys().next_back().copied();
+            state
+                .cleared_through
+                .fetch_max(newest.unwrap_or(0), Ordering::SeqCst);
             info!("[client:{}] Cleared subtitle dedup set", client_id);
             None
+        }
+        ProtocolRequest::History { after_id } => {
+            let after = after_id
+                .unwrap_or(0)
+                .max(state.cleared_through.load(Ordering::SeqCst));
+            let history = state.subtitles.read().await;
+            let (rows, truncated) = rows_after(&history, after);
+            drop(history);
+            if let Some(newest) = rows.last() {
+                *last_sent = (*last_sent).max(newest.id);
+            }
+            debug!(
+                "[client:{}] Replaying {} subtitles after #{}",
+                client_id,
+                rows.len(),
+                after
+            );
+            let rows: Vec<_> = rows.iter().map(subtitle_message).collect();
+            Some(
+                serde_json::json!({"type":"history","rows":rows,"truncated":truncated}).to_string(),
+            )
         }
         ProtocolRequest::FocusAnki => {
             let raised = tokio::task::spawn_blocking(crate::anki_window::bring_anki_to_front)
@@ -1296,26 +1344,26 @@ mod tests {
         for i in 0..100 {
             let drag = format!(r#"{{"request":"seek","time":{i},"exact":false}}"#);
             assert!(
-                handle_request(&drag, 1, true, &state, &mut jobs)
+                handle_request(&drag, 1, true, &state, &mut jobs, &mut 0)
                     .await
                     .is_none()
             );
         }
         let exact = r#"{"request":"seek","time":42.5,"exact":true}"#;
         assert!(
-            handle_request(exact, 1, true, &state, &mut jobs)
+            handle_request(exact, 1, true, &state, &mut jobs, &mut 0)
                 .await
                 .is_none()
         );
         let pause = r#"{"request":"toggle_pause"}"#;
         for _ in 0..15 {
             assert!(
-                handle_request(pause, 1, true, &state, &mut jobs)
+                handle_request(pause, 1, true, &state, &mut jobs, &mut 0)
                     .await
                     .is_none()
             );
         }
-        let refused = handle_request(pause, 1, true, &state, &mut jobs)
+        let refused = handle_request(pause, 1, true, &state, &mut jobs, &mut 0)
             .await
             .unwrap();
         let refused: serde_json::Value = serde_json::from_str(&refused).unwrap();
@@ -1326,6 +1374,67 @@ mod tests {
         assert_eq!(sent.len(), 16);
         assert!(sent[0].contains("42.5") && sent[0].contains("absolute+exact"));
         assert!(sent[1..].iter().all(|c| c.contains("pause")));
+    }
+
+    #[tokio::test]
+    async fn history_replays_missed_lines_but_not_cleared_ones() {
+        let state = SharedState::new(
+            Arc::new(CommandQueue::new()),
+            ServerInfo {
+                page_path: PathBuf::new(),
+                ffmpeg_version: None,
+                install_dir: None,
+            },
+        );
+        let mut jobs = JoinSet::new();
+        state
+            .subtitles
+            .write()
+            .await
+            .extend((1..=3).map(|id| (id, line(id))));
+        let replay = |after: u64, last_sent: u64| {
+            let state = state.clone();
+            async move {
+                let mut jobs = JoinSet::new();
+                let mut last_sent = last_sent;
+                let request = format!(r#"{{"request":"history","after_id":{after}}}"#);
+                let reply = handle_request(&request, 1, true, &state, &mut jobs, &mut last_sent)
+                    .await
+                    .unwrap();
+                let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                assert_eq!(reply["type"], "history");
+                let ids: Vec<u64> = reply["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["id"].as_u64().unwrap())
+                    .collect();
+                (ids, last_sent)
+            }
+        };
+
+        // A reloaded page gets everything; one that reconnects only what it missed. Either
+        // way, lines already queued live (up to last_sent) aren't sent twice.
+        assert_eq!(replay(0, 3).await, (vec![1, 2, 3], 3));
+        assert_eq!(replay(2, 2).await, (vec![3], 3));
+
+        // After Clear, a reload doesn't bring the cleared lines back, only newer ones.
+        handle_request(r#"{"request":"clear"}"#, 1, true, &state, &mut jobs, &mut 0).await;
+        assert_eq!(replay(0, 3).await, (vec![], 3));
+        state.subtitles.write().await.insert(4, line(4));
+        assert_eq!(replay(0, 3).await, (vec![4], 4));
+    }
+
+    #[test]
+    fn rows_after_keeps_the_newest_page_window() {
+        let history: BTreeMap<_, _> = (1..=250).map(|id| (id, line(id))).collect();
+        let (rows, truncated) = rows_after(&history, 0);
+        assert!(truncated);
+        assert_eq!(rows.len(), PAGE_WINDOW);
+        assert_eq!((rows[0].id, rows[PAGE_WINDOW - 1].id), (51, 250));
+        let (rows, truncated) = rows_after(&history, 240);
+        assert!(!truncated);
+        assert_eq!(rows.len(), 10);
     }
 
     #[test]
