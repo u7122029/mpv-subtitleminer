@@ -1,3 +1,5 @@
+import { styleCards } from '../utils/cardStyle'
+import type { CardStyle } from '../types/settings'
 // Installs the bundled "Subminer Word" / "Subminer Sentence" note types from the page, using
 // the same definitions and logic as anki/install-note-types.mjs (see anki/note-types-core.mjs).
 import {
@@ -70,7 +72,7 @@ export async function getInstalledStyleVersions(
 }
 
 /** Creates the note types, or updates their templates/styling and adds missing fields. */
-export function installSubminerNoteTypes(): Promise<string[]> {
+export function installSubminerNoteTypes(style: CardStyle): Promise<string[]> {
   return install({
     choose: (message) => window.prompt(message),
     confirm: (message) => window.confirm(message),
@@ -78,7 +80,7 @@ export function installSubminerNoteTypes(): Promise<string[]> {
     read: (name) => {
       const content = files[name]
       if (content === undefined) throw new Error(`Missing bundled note type file: ${name}`)
-      return content
+      return name === definitions.css ? styleCards(content, style) : content
     },
     definitions,
   })

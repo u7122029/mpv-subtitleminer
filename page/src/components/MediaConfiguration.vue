@@ -5,10 +5,12 @@
   const props = defineProps<{
     modelValue: MediaSettings
     defaultSettings: Settings
+    canPreview: boolean
   }>()
 
   const emit = defineEmits<{
     (e: 'update:modelValue', value: MediaSettings): void
+    (e: 'preview'): void
   }>()
 
   const localMedia = computed({
@@ -85,6 +87,12 @@
     }
   }
 
+  function fadeValue(event: Event) {
+    return Math.min(
+      5000,
+      Math.max(0, Math.round(Number((event.target as HTMLInputElement).value) || 0)),
+    )
+  }
   function updateAudioQuality(event: Event) {
     const input = event.target as HTMLInputElement
     const val = parseInt(input.value)
@@ -260,6 +268,28 @@
     </div>
 
     <template v-if="!localMedia.audioAdvanced">
+      <label class="full-width"
+        ><input v-model="localMedia.audioNormalize" type="checkbox" /> Normalize loudness to −16
+        LUFS</label
+      >
+      <label class="form-group"
+        ><span>Fade in (ms)</span
+        ><input
+          type="number"
+          min="0"
+          max="5000"
+          :value="localMedia.fadeInMs"
+          @input="localMedia.fadeInMs = fadeValue($event)"
+      /></label>
+      <label class="form-group"
+        ><span>Fade out (ms)</span
+        ><input
+          type="number"
+          min="0"
+          max="5000"
+          :value="localMedia.fadeOutMs"
+          @input="localMedia.fadeOutMs = fadeValue($event)"
+      /></label>
       <label class="form-group">
         <span>Audio format</span>
         <select v-model="localMedia.audioFormat">
@@ -310,6 +340,11 @@
         />
       </label>
     </template>
+    <button type="button" :disabled="!canPreview" @click="emit('preview')">
+      {{
+        canPreview ? 'Preview audio with these settings' : 'Select a primary line to preview audio'
+      }}
+    </button>
   </div>
 </template>
 

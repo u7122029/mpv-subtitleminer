@@ -268,6 +268,9 @@ pub struct AudioConfig {
     pub format: String,
     pub quality: i32,
     pub filters: Option<String>,
+    pub normalize: bool,
+    pub fade_in_ms: u32,
+    pub fade_out_ms: u32,
     pub advanced_args: Option<String>,
 }
 
@@ -277,6 +280,9 @@ impl Default for AudioConfig {
             format: "mp3".to_string(),
             quality: 128,
             filters: None,
+            normalize: false,
+            fade_in_ms: 5,
+            fade_out_ms: 0,
             advanced_args: None,
         }
     }
@@ -295,7 +301,7 @@ impl AudioConfig {
         }
     }
 
-    pub fn apply_to_args(&self, args: &mut Vec<String>) -> Result<(), &'static str> {
+    pub fn apply_to_args(&self, args: &mut Vec<String>, duration: f64) -> Result<(), &'static str> {
         if let Some(advanced) = &self.advanced_args {
             args.extend(advanced_args(advanced)?);
             return Ok(());
@@ -317,13 +323,29 @@ impl AudioConfig {
             ]);
         }
 
-        let mut filters = vec!["afade=t=in:d=0.005".to_string()];
+        let mut filters = Vec::new();
+        if self.normalize {
+            // Limit the input to this clip before loudnorm buffers samples.
+            filters.push(format!("atrim=duration={duration:.6}"));
+            filters.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
+            filters.push("aresample=48000".into());
+        }
+        let fade = |ms: u32| (ms.min(5000) as f64 / 1000.0).min(duration / 2.0);
+        if self.fade_in_ms > 0 {
+            filters.push(format!("afade=t=in:d={:.6}", fade(self.fade_in_ms)));
+        }
+        if self.fade_out_ms > 0 {
+            let len = fade(self.fade_out_ms);
+            filters.push(format!("afade=t=out:st={:.6}:d={len:.6}", duration - len));
+        }
         if let Some(f) = &self.filters
             && !f.trim().is_empty()
         {
             filters.push(f.clone());
         }
-        args.extend(["-af".into(), filters.join(",")]);
+        if !filters.is_empty() {
+            args.extend(["-af".into(), filters.join(",")]);
+        }
         Ok(())
     }
 }
@@ -434,7 +456,7 @@ impl FfmpegRequest {
             "-vn".into(),
         ];
 
-        config.apply_to_args(&mut args)?;
+        config.apply_to_args(&mut args, duration)?;
 
         args.extend(["-y".into(), output.display().to_string()]);
 
@@ -510,6 +532,34 @@ mod tests {
             ]
         );
         assert!(advanced_args("-vf 'broken").is_err());
+    }
+
+    #[test]
+    fn audio_filters_follow_padded_duration_and_fit_short_clips() {
+        let config = AudioConfig {
+            normalize: true,
+            fade_in_ms: 100,
+            fade_out_ms: 200,
+            ..Default::default()
+        };
+        let request =
+            FfmpegRequest::audio_range(0.05, 0.2, "file", 1, Some(0.25), Some(0.1), Some(config))
+                .unwrap();
+        let filters = request
+            .args
+            .iter()
+            .find(|arg| arg.contains("loudnorm"))
+            .unwrap();
+        assert!(filters.contains("atrim=duration=0.300000"));
+        assert!(filters.ends_with("afade=t=in:d=0.100000,afade=t=out:st=0.150000:d=0.150000"));
+        let mut args = vec![];
+        AudioConfig {
+            fade_in_ms: 0,
+            ..Default::default()
+        }
+        .apply_to_args(&mut args, 1.0)
+        .unwrap();
+        assert!(!args.iter().any(|arg| arg == "-af"));
     }
 
     #[test]

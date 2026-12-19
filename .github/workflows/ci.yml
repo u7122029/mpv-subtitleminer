@@ -66,6 +66,9 @@ jobs:
       - name: Build (type-check and bundle)
         run: npm run build
 
+      - name: Mining browser checks
+        run: node tests/browser.mjs
+
   scripts:
     name: Install scripts
     runs-on: ubuntu-latest

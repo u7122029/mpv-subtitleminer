@@ -28,7 +28,7 @@ type MiningFlow<T> = {
   runCardFlow: (
     errorFallback: string,
     successMessage: (count: number) => string,
-    run: (selection: Selection<T>) => Promise<number | Change | null | undefined>,
+    run: (selection: Selection<T>) => Promise<string | number | Change | null | undefined>,
     shortcut?: [T[], T[]],
   ) => Promise<string>
 }
@@ -43,11 +43,19 @@ export function useMining<T extends Line>(
     clear: () => void
     browse: (id: number) => void
     restored: (id: number) => void
+    changed?: (note: Anki.NoteInfo) => void
   },
 ): MiningFlow<T> {
   const sendingToAnki = ref(false)
   const recent = shallowRef<Change[]>([])
   let nextId = 0
+
+  function changed(note: Anki.NoteInfo, updates: Fields) {
+    const fields = { ...note.fields }
+    for (const [field, value] of Object.entries(updates))
+      fields[field] = { ...note.fields[field]!, value }
+    ui.changed?.({ ...note, fields })
+  }
 
   async function writeFields(note: Anki.NoteInfo, fields: Fields, label: string) {
     const keys = Object.keys(fields).filter((key) => note.fields[key]?.value !== fields[key])
@@ -64,6 +72,7 @@ export function useMining<T extends Line>(
     }
     await anki.updateNoteFields(note.noteId, change.after)
     recent.value = [change, ...recent.value].slice(0, 10)
+    changed(note, change.after)
     return change
   }
 
@@ -82,6 +91,7 @@ export function useMining<T extends Line>(
       }
       await anki.updateNoteFields(change.noteId, change.before)
       recent.value = recent.value.filter((entry) => entry.id !== id)
+      changed(note, change.before)
       ui.restored(change.noteId)
       toast.success('Restored previous example fields')
     } catch (err) {
@@ -108,8 +118,9 @@ export function useMining<T extends Line>(
     try {
       const result = await run({ primaryMsgs, secondaryMsgs, first, last, mediaId: anchor.id })
       if (result == null) return 'No field changes'
-      const noteId = typeof result === 'number' ? result : result.noteId
       if (!shortcut && generation === ui.generation()) ui.clear()
+      if (typeof result === 'string') return result
+      const noteId = typeof result === 'number' ? result : result.noteId
       const message = successMessage(primaryMsgs.length + secondaryMsgs.length)
       toast.success(message, {
         action: { label: 'Browse', onClick: () => ui.browse(noteId) },

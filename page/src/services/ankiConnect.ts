@@ -37,6 +37,7 @@ export interface NoteInfo {
   fields: Record<string, { value: string; order: number }>
 }
 
+export class AnkiUnavailable extends Error {}
 class AnkiConnectError extends Error {
   constructor(message: string) {
     super(message)
@@ -70,10 +71,11 @@ export async function invoke<T>(
     return data.result
   } catch (err) {
     if (controller.signal.aborted)
-      throw new AnkiConnectError(
+      throw new AnkiUnavailable(
         `[${action}] Anki timed out. Changes may have completed. Check Anki before retrying.`,
       )
     if (err instanceof AnkiConnectError) throw err
+    if (err instanceof TypeError) throw new AnkiUnavailable(`[${action}] Cannot reach AnkiConnect.`)
     throw new AnkiConnectError(`[${action}] ${String(err)}`)
   } finally {
     clearTimeout(timer)
@@ -290,6 +292,38 @@ function scopeQuery(modelName?: string, deck?: string): string {
   if (modelName) parts.push(`"note:${escapeSearch(modelName)}"`)
   if (deck) parts.push(`"deck:${escapeSearch(deck)}"`)
   return parts.join(' ')
+}
+
+/** Fetch candidates in batches, then let the caller verify exact field text. */
+export async function* sentenceCandidates(
+  model: string,
+  deck: string,
+  fields: string[],
+  lines: string[],
+  signal?: AbortSignal,
+): AsyncGenerator<NoteInfo[]> {
+  // Plain Anki searches miss sentences interrupted by <b> and other inline markup.
+  // Encode the literal characters as regex code points, never as query syntax.
+  const pattern = lines
+    .map((line) => {
+      const chars = Array.from(line).slice(0, 100)
+      const body = chars
+        .map((char) => {
+          if (char === ' ') return '(?:\\s|&nbsp;)+'
+          const literal = '\\x{' + char.codePointAt(0)!.toString(16) + '}'
+          const entity = char === '<' ? '&lt;' : char === '>' ? '&gt;' : char === '&' ? '&amp;' : ''
+          return entity ? '(?:' + literal + '|' + entity + ')' : literal
+        })
+        .join('(?:<[^>]+>)*')
+      return body + (chars.join('') === line ? '\\s*(?:<|$)' : '')
+    })
+    .join('|')
+  const terms = fields
+    .filter(Boolean)
+    .map((field) => '"' + escapeSearch(field) + ':re:(?:^|>)\\s*(?:' + pattern + ')"')
+    .join(' or ')
+  const ids = await findNotes(scopeQuery(model, deck) + ' (' + terms + ')', signal)
+  for (let i = 0; i < ids.length; i += 50) yield await getNotesInfo(ids.slice(i, i + 50), signal)
 }
 
 /**

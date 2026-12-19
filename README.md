@@ -124,11 +124,27 @@ Choose **Undo** on a confirmation or open **Recent changes** for the last ten wo
 | Page  | Drag the time ruler | Scrub through the video             |
 | Page  | <kbd>Esc</kbd>      | Close Settings without saving       |
 
+#### Already-mined lines
+
+A ✓ marks primary lines that match an example in the configured word or sentence deck. The page checks cleaned text against the mapped sentence fields and extra examples. It remembers matches for the current video and updates them after writes and Undo. Reload to pick up external edits. The page asks before adding a duplicate. If Ctrl+m detects one, send from the page to confirm.
+
+#### Offline mining
+
+If AnkiConnect is unreachable, send as usual. **Pending** lists saved changes and media in this browser's IndexedDB. Return to the same address and port to see them. Clearing site data removes the queue.
+
+The visible page checks for work every 15 seconds. A queued word edit keeps its original note ID and checks the saved fields again. If no target was available, choose **Review** and confirm the destination. Changed notes or settings need review too. If a reply was lost, check Anki before retrying or discarding the item. A write may already have succeeded.
+
+#### Card appearance
+
+In **Settings → Connection**, choose an accent colour, a base font size (12–36 px) and whether word fronts show example panes. Choose **Install / update styles** and review the installer prompt. Changes apply to both bundled note types. Saving settings alone keeps the choices for the next install.
+
 ### Local connections and media settings
 
 Open the page with <kbd>Ctrl+o</kbd> in mpv. The server listens on IPv4 loopback only. Browser connections require a page served over HTTP from `127.0.0.1` or `localhost`. LAN access and opening `index.html` directly from disk are unsupported. Browser settings are separate for each address and port.
 
 Click **Connect** again to discover more mpv instances on the configured ports. Use the port selector to switch timelines. Each instance keeps its own selection until the file changes or the server restarts.
+
+In **Settings → Media**, enable loudness normalisation or set fade lengths in milliseconds. Select a primary line or range before opening settings to preview the unsaved audio options. The defaults keep the original 5 ms fade-in and no fade-out. Each fade is limited to half the padded clip length. Advanced audio commands supply their own filters.
 
 Under **Settings → Media → JPEG capture**, choose **Current mpv frame** to capture the picture you see, optionally with subtitles. Pause inside the selected line or range to pick an exact frame. This also works when mpv can play a stream that ffmpeg cannot open directly. mpv uses its own JPEG quality and resolution, so the saved picture may be larger.
 
