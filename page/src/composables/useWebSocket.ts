@@ -8,6 +8,7 @@ export interface UseWebSocketOptions {
   ports: Ref<number[]>
   retryDelay?: number
   onMessage?: (data: JsonValue, port: number) => void
+  onBinary?: (frame: Blob, port: number) => void
   onStatusChange?: (status: ConnectionStatus, port: number | null, message: string) => void
 }
 
@@ -235,6 +236,10 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
     }
 
     socket.onmessage = (event) => {
+      if (event.data instanceof Blob) {
+        options.onBinary?.(event.data, port)
+        return
+      }
       const rawText = String(event.data)
       try {
         const data = JSON.parse(rawText) as JsonValue

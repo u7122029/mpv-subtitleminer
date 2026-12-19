@@ -187,9 +187,20 @@ async function getNotesInfo(notes: number[], signal?: AbortSignal): Promise<Note
 /**
  * Store a media file in Anki's collection
  * @param filename The filename to store as
- * @param data Base64 encoded file data
+ * @param media The encoded image or audio clip
  */
-export async function storeMediaFile(filename: string, data: string): Promise<string> {
+export async function storeMediaFile(filename: string, media: Blob): Promise<string> {
+  // AnkiConnect is the only consumer that requires base64.
+  const data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error(reader.error?.message ?? 'Could not read media'))
+    reader.onload = () => {
+      const url = reader.result
+      if (typeof url !== 'string') return reject(new Error('Expected a media data URL'))
+      resolve(url.slice(url.indexOf(',') + 1))
+    }
+    reader.readAsDataURL(media)
+  })
   return invoke<string>('storeMediaFile', { filename, data })
 }
 

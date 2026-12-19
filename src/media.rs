@@ -1,10 +1,11 @@
-use base64::Engine;
+use crate::mpv_capture::{Frame, Mode};
 use log::{debug, info, warn};
 use serde::Deserialize;
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::{env, fs, path::PathBuf};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -81,8 +82,44 @@ fn resolve_ffmpeg_path(path: &str) -> String {
     trimmed.to_string()
 }
 
-fn temp_path(prefix: &str, ext: &str) -> PathBuf {
+pub(crate) fn temp_path(prefix: &str, ext: &str) -> PathBuf {
     env::temp_dir().join(format!("{}_{}.{}", prefix, Uuid::new_v4(), ext))
+}
+
+// Prefix the bytes as they are read so even a large animation needs no
+// second buffer for WebSocket framing. Legacy clients still get raw bytes
+// here for the JSON encoder.
+pub async fn read_media(
+    path: &std::path::Path,
+    binary_id: Option<u64>,
+) -> Result<Vec<u8>, &'static str> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| "missing media output")?;
+    let len = file
+        .metadata()
+        .await
+        .map_err(|_| "cannot inspect media output")?
+        .len();
+    // One spare byte lets read_to_end check EOF without growing the buffer.
+    let capacity = usize::try_from(len)
+        .ok()
+        .and_then(|n| n.checked_add(9))
+        .ok_or("media too large")?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(capacity)
+        .map_err(|_| "media too large")?;
+    if let Some(id) = binary_id {
+        data.extend_from_slice(&id.to_be_bytes());
+    }
+    let read = file
+        .read_to_end(&mut data)
+        .await
+        .map_err(|_| "cannot read media output")?;
+    if read == 0 {
+        return Err("empty media output");
+    }
+    Ok(data)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +130,7 @@ pub struct ImageConfig {
     pub is_animated: bool,
     pub size: Option<String>,
     pub advanced_args: Option<String>,
+    pub mpv: Option<Mode>,
 }
 
 impl Default for ImageConfig {
@@ -103,6 +141,7 @@ impl Default for ImageConfig {
             is_animated: false,
             size: None,
             advanced_args: None,
+            mpv: None,
         }
     }
 }
@@ -291,6 +330,7 @@ impl AudioConfig {
 
 #[derive(Debug, Clone)]
 pub struct FfmpegRequest {
+    pub frame: Option<Frame>,
     output_path: PathBuf,
     args: Vec<String>,
 }
@@ -321,7 +361,17 @@ impl FfmpegRequest {
         config.apply_to_args(&mut args, sub)?;
 
         args.extend(["-y".into(), output.display().to_string()]);
+        let frame = config
+            .mpv
+            .filter(|_| !is_animated && ext == "jpg" && config.advanced_args.is_none())
+            .map(|mode| Frame {
+                id: sub.id,
+                start: sub.sub_start,
+                end: sub.sub_end,
+                mode,
+            });
         Ok(Self {
+            frame,
             args,
             output_path: output,
         })
@@ -390,15 +440,22 @@ impl FfmpegRequest {
 
         Ok(Self {
             args,
+            frame: None,
             output_path: output,
         })
     }
 
-    pub async fn execute(self) -> Result<String, &'static str> {
-        self.run(ffmpeg(), Duration::from_secs(180)).await
+    pub async fn execute(self, binary_id: Option<u64>) -> Result<Vec<u8>, &'static str> {
+        self.run(ffmpeg(), Duration::from_secs(180), binary_id)
+            .await
     }
 
-    async fn run(self, program: &str, limit: Duration) -> Result<String, &'static str> {
+    async fn run(
+        self,
+        program: &str,
+        limit: Duration,
+        binary_id: Option<u64>,
+    ) -> Result<Vec<u8>, &'static str> {
         info!("[media] Running: {} {}", program, self.args.join(" "));
         let output = tokio::time::timeout(
             limit,
@@ -425,15 +482,7 @@ impl FfmpegRequest {
             );
             return Err("ffmpeg failed to encode the clip");
         }
-        let data = tokio::fs::read(&self.output_path)
-            .await
-            .map_err(|_| "missing ffmpeg output")?;
-        if data.is_empty() {
-            return Err("empty ffmpeg output");
-        }
-        tokio::task::spawn_blocking(move || base64::engine::general_purpose::STANDARD.encode(data))
-            .await
-            .map_err(|_| "could not encode media")
+        read_media(&self.output_path, binary_id).await
     }
 }
 
@@ -488,6 +537,7 @@ mod tests {
         fs::write(&path, b"partial").unwrap();
         let job = FfmpegRequest {
             output_path: path.clone(),
+            frame: None,
             args: vec![
                 "--ignored".into(),
                 "--exact".into(),
@@ -496,7 +546,7 @@ mod tests {
         };
         let program = env::current_exe().unwrap();
         let result = job
-            .run(program.to_str().unwrap(), Duration::from_millis(150))
+            .run(program.to_str().unwrap(), Duration::from_millis(150), None)
             .await;
         assert_eq!(result, Err("ffmpeg timed out"));
         assert!(!path.exists());

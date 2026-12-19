@@ -4,8 +4,8 @@ import type { JsonObject } from '../types/json'
 interface Pending {
   key: string
   port: number
-  promise: Promise<string>
-  finish: (data: string | null, reason: string) => void
+  promise: Promise<Blob>
+  finish: (data: Blob | null, reason: string) => void
   /** A prefetch nobody is waiting on yet: quiet, and cancellable by `abandon`. */
   lowPriority: boolean
 }
@@ -20,7 +20,8 @@ interface MediaRequests {
     duration: number,
     animated?: boolean,
     lowPriority?: boolean,
-  ) => Promise<string>
+  ) => Promise<Blob>
+  receiveBinary: (frame: Blob, port: number) => Promise<void>
   receive: (reply: JsonObject, port: number) => void
   cancel: (reason: string, port?: number) => void
   abandon: (key: string) => void
@@ -60,14 +61,14 @@ export function useMediaRequests(
       (animated ? 120 : 60) + Math.max(0, duration) * (animated ? 10 : 2),
     )
     let finish!: Pending['finish']
-    const promise = new Promise<string>((resolve, reject) => {
+    const promise = new Promise<Blob>((resolve, reject) => {
       const timer = setTimeout(() => finish(null, 'request timed out'), seconds * 1000)
       finish = (data, reason) => {
         clearTimeout(timer)
         pending.delete(id)
         if (byKey.get(key) === id) byKey.delete(key)
         if (loadingMedia[key] === id) delete loadingMedia[key]
-        if (data) resolve(data)
+        if (data?.size) resolve(data)
         else reject(new Error(`${label} failed: ${reason}`))
       }
     })
@@ -75,12 +76,28 @@ export function useMediaRequests(
     byKey.set(key, id)
     if (!lowPriority) loadingMedia[key] = id
     try {
-      const body = { ...payload, request_id: id, ...(lowPriority ? { priority: 'low' } : {}) }
+      const body = {
+        ...payload,
+        binary: true,
+        request_id: id,
+        ...(lowPriority ? { priority: 'low' } : {}),
+      }
       if (!send(body, port)) finish(null, 'disconnected')
     } catch (err) {
       finish(null, err instanceof Error ? err.message : 'could not send request')
     }
     return promise
+  }
+
+  // Success frames carry a big-endian u64 request ID then the original file.
+  // Read just the header. Blob.slice keeps the payload out of the JS heap.
+  async function receiveBinary(frame: Blob, port: number) {
+    if (frame.size < 8) return
+    const header = await frame.slice(0, 8).arrayBuffer()
+    const id = Number(new DataView(header).getBigUint64(0))
+    if (!Number.isSafeInteger(id)) return
+    const entry = pending.get(id)
+    if (entry?.port === port) entry.finish(frame.slice(8), 'empty media frame')
   }
 
   function receive(reply: JsonObject, port: number) {
@@ -90,10 +107,17 @@ export function useMediaRequests(
     }
     const entry = pending.get(reply.request_id)
     if (entry?.port !== port) return
-    entry.finish(
-      typeof reply.data === 'string' ? reply.data : null,
-      typeof reply.error === 'string' ? reply.error : 'no data returned',
-    )
+    // Older servers ignore the binary flag. Decode their JSON reply once.
+    if (typeof reply.data === 'string') {
+      try {
+        const decoded = atob(reply.data)
+        const bytes = new Uint8Array(decoded.length)
+        for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
+        entry.finish(new Blob([bytes]), 'empty media')
+      } catch {
+        entry.finish(null, 'invalid base64 media')
+      }
+    } else entry.finish(null, typeof reply.error === 'string' ? reply.error : 'no data returned')
   }
 
   function cancel(reason: string, port?: number) {
@@ -115,5 +139,5 @@ export function useMediaRequests(
     }
   }
 
-  return { request, receive, cancel, abandon, loadingMedia }
+  return { request, receive, receiveBinary, cancel, abandon, loadingMedia }
 }

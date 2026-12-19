@@ -121,6 +121,12 @@ Open the page with <kbd>Ctrl+o</kbd> in mpv. The server listens on IPv4 loopback
 
 Click **Connect** again to discover more mpv instances on the configured ports. Use the port selector to switch timelines. Each instance keeps its own selection until the file changes or the server restarts.
 
+Under **Settings → Media → JPEG capture**, choose **Current mpv frame** to capture the picture you see, optionally with subtitles. Pause inside the selected line or range to pick an exact frame. This also works when mpv can play a stream that ffmpeg cannot open directly. mpv uses its own JPEG quality and resolution, so the saved picture may be larger.
+
+The default is the subtitle midpoint. If the playhead is outside the selection or mpv capture fails, ffmpeg takes the midpoint without subtitles using your configured image settings. Audio, animated images, other formats and advanced commands always use ffmpeg.
+
+The page receives media as binary files over the local WebSocket and caches up to 36 MB of encoded media. A larger file can occupy the cache alone. The page converts the files to base64 when uploading to AnkiConnect. Older pages and servers can still use the JSON media format.
+
 Audio clips must last between 1 millisecond and 10 minutes including padding. Advanced ffmpeg arguments are trusted input. Use single or double quotes to group values with spaces, for example `-af "volume=2, aresample=48000"`. Backslashes in paths are preserved. Outside single quotes, `\"` inserts a literal double quote. The server passes arguments directly to ffmpeg without shell expansion.
 
 ### Building from source

@@ -1,3 +1,4 @@
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
 use serde::Deserialize;
@@ -20,6 +21,7 @@ use tokio_tungstenite::{
 };
 
 use crate::media::FfmpegRequest;
+use crate::mpv_capture::{Captures, Frame};
 use crate::mpv_commands::CommandQueue;
 use crate::mpv_stream::MpvStream;
 
@@ -36,6 +38,17 @@ impl SubtitleTrack {
             SubtitleTrack::Secondary => "secondary",
         }
     }
+}
+
+// mpv reports time-pos on every frame. Borrow the envelope strings and skip
+// unrelated fields. Only data varies in shape across observed properties.
+#[derive(Deserialize)]
+struct MpvEvent<'a> {
+    event: Option<&'a str>,
+    id: Option<u64>,
+    request_id: Option<u64>,
+    error: Option<&'a str>,
+    data: Option<serde_json::Value>,
 }
 
 /// Parses an ASS timestamp `H:MM:SS.cc` (centiseconds) into absolute seconds.
@@ -271,6 +284,8 @@ struct SharedState {
     recent: Mutex<RecentSubtitles>,
     /// Raw IPC command lines for mpv (e.g. seeks from the page), written by `handle_mpv`.
     mpv_commands: Arc<CommandQueue>,
+    playback: watch::Sender<Playback>,
+    captures: Captures,
     /// Sent to each client on connect (`server_info`), for the page's setup checklist and
     /// update notice.
     info: ServerInfo,
@@ -306,6 +321,8 @@ impl SharedState {
             current_tracks: RwLock::new(Tracks::default()),
             recent: Mutex::new(RecentSubtitles::new(512)),
             mpv_commands,
+            playback: watch::channel(Playback::default()).0,
+            captures: Captures::default(),
             info,
             update_events: broadcast::channel(16).0,
             updating: AtomicBool::new(false),
@@ -422,13 +439,11 @@ pub async fn run_server(
     info!("Serving the page from {}", info.page_path.display());
     let state = SharedState::new(mpv_commands.clone(), info);
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
-    let (playback_tx, _) = watch::channel(Playback::default());
 
     let mpv_state = state.clone();
     let mpv_tx = subtitle_tx.clone();
-    let mpv_playback_tx = playback_tx.clone();
     tokio::spawn(async move {
-        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_playback_tx, mpv_commands).await {
+        if let Err(e) = handle_mpv(mpv, mpv_state, mpv_tx, mpv_commands).await {
             error!("MPV handler error: {}", e);
         }
         info!("MPV connection closed, shutting down.");
@@ -451,7 +466,7 @@ pub async fn run_server(
                 history.keys().next_back().copied().unwrap_or(0),
             )
         };
-        let client_playback_rx = playback_tx.subscribe();
+        let client_playback_rx = state.playback.subscribe();
 
         tokio::spawn(async move {
             // Plain HTTP requests (a browser opening http://127.0.0.1:<port>/) get the page;
@@ -497,7 +512,6 @@ async fn handle_mpv(
     mut mpv: MpvStream,
     state: Arc<SharedState>,
     tx: broadcast::Sender<SubtitleEvent>,
-    playback_tx: watch::Sender<Playback>,
     commands: Arc<CommandQueue>,
 ) -> std::io::Result<()> {
     mpv.write_all(
@@ -516,8 +530,7 @@ async fn handle_mpv(
     .await?;
     info!("Connected to mpv, observing subtitle changes");
 
-    // Forward client commands (seeks) to mpv. Replies come back on the read half below
-    // and are ignored there, since they aren't property-change events.
+    // Keep IPC writes independent of the property stream and capture acknowledgements.
     let (mut reader, mut writer) = mpv.into_split();
     tokio::spawn(async move {
         loop {
@@ -547,20 +560,26 @@ async fn handle_mpv(
             return Ok(()); // EOF
         }
 
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(event) = serde_json::from_str::<MpvEvent>(&line) else {
             continue;
         };
-
-        if json.get("event") != Some(&serde_json::json!("property-change")) {
+        if event.event != Some("property-change") {
+            if let Some(id) = event.request_id
+                && id >= 100
+            {
+                state
+                    .captures
+                    .complete(id, event.error == Some("success"))
+                    .await;
+            }
             continue;
         }
-
-        let observer_id = json.get("id").and_then(|v| v.as_u64());
+        let observer_id = event.id;
+        let data = event.data.as_ref();
 
         // Playback position (7), pause state (8) and speed (9) for the page's playhead.
         if matches!(observer_id, Some(7..=9)) {
-            let data = json.get("data");
-            playback_tx.send_if_modified(|p| {
+            state.playback.send_if_modified(|p| {
                 let before = *p;
                 match observer_id {
                     // null when no file is loaded
@@ -575,7 +594,7 @@ async fn handle_mpv(
 
         // Media file path changed (observer id 3)
         if observer_id == Some(3) {
-            if let Some(path) = json.get("data").and_then(|d| d.as_str()) {
+            if let Some(path) = data.and_then(|d| d.as_str()) {
                 let path = path.to_string();
                 if current_path.as_deref() != Some(&path) {
                     current_path = Some(path.clone());
@@ -590,7 +609,7 @@ async fn handle_mpv(
 
         // Selected primary (10) / secondary (11) subtitle track changed
         if observer_id == Some(10) || observer_id == Some(11) {
-            let summary = track_summary(json.get("data"));
+            let summary = track_summary(data);
             let tracks = {
                 let mut tracks = state.current_tracks.write().await;
                 let slot = if observer_id == Some(10) {
@@ -610,7 +629,7 @@ async fn handle_mpv(
 
         // Audio track changed (observer id 4)
         if observer_id == Some(4) {
-            if let Some(aid) = json.get("data").and_then(|d| d.as_i64()) {
+            if let Some(aid) = data.and_then(|d| d.as_i64()) {
                 current_aid = aid;
             }
             continue;
@@ -618,7 +637,7 @@ async fn handle_mpv(
 
         // Subtitle delay changed: primary (id 5) or secondary (id 6).
         if observer_id == Some(5) || observer_id == Some(6) {
-            if let Some(delay) = json.get("data").and_then(|d| d.as_f64()) {
+            if let Some(delay) = data.and_then(|d| d.as_f64()) {
                 if observer_id == Some(5) {
                     current_sub_delay = delay;
                 } else {
@@ -637,7 +656,7 @@ async fn handle_mpv(
             _ => continue,
         };
 
-        let Some(ass_full) = json.get("data").and_then(|d| d.as_str()) else {
+        let Some(ass_full) = data.and_then(|d| d.as_str()) else {
             continue;
         };
 
@@ -762,7 +781,7 @@ fn check_origin(req: &Request, response: Response) -> Result<Response, ErrorResp
 /// aborts them all.
 #[derive(Default)]
 struct ClientJobs {
-    set: JoinSet<String>,
+    set: JoinSet<Message>,
     /// By request_id, so the page can cancel a prefetch it no longer needs.
     by_request: HashMap<u64, AbortHandle>,
 }
@@ -869,7 +888,7 @@ async fn handle_client(
 
             Some(result) = jobs.set.join_next(), if !jobs.set.is_empty() => {
                 match result {
-                    Ok(response) => ws_tx.send(Message::Text(response.into())).await?,
+                    Ok(response) => ws_tx.send(response).await?,
                     // Cancelled by the page; it has already given up on the reply.
                     Err(e) if e.is_cancelled() => {}
                     Err(e) => return Err(e.into()),
@@ -1050,6 +1069,7 @@ async fn handle_request(
     {
         return Some(error("server session changed"));
     }
+    let binary = payload["binary"] == true;
     let low_priority = payload.get("priority").and_then(|p| p.as_str()) == Some("low");
     let Ok(request) = serde_json::from_value::<ProtocolRequest>(payload) else {
         return Some(error("invalid request"));
@@ -1139,12 +1159,12 @@ async fn handle_request(
                 return Some(error("too many pending requests"));
             }
             let id = request_id.as_u64();
+            let binary_id = id.filter(|_| binary);
             let state = state.clone();
             let job = jobs.set.spawn(async move {
                 let _queue_slot = queue_slot;
-                let mut reply = media_reply(media, &state, low_priority).await;
-                reply["request_id"] = request_id;
-                reply.to_string()
+                let result = media_reply(media, &state, low_priority, binary_id).await;
+                encode_reply(result, request_id, binary_id.is_some()).await
             });
             if let Some(id) = id {
                 jobs.by_request.retain(|_, job| !job.is_finished());
@@ -1155,41 +1175,68 @@ async fn handle_request(
     }
 }
 
+type MediaResult = Result<(serde_json::Value, Vec<u8>), &'static str>;
+
+async fn encode_reply(result: MediaResult, request_id: serde_json::Value, binary: bool) -> Message {
+    let mut reply = match result {
+        Ok((_, bytes)) if binary => return Message::Binary(bytes.into()),
+        Ok((mut reply, bytes)) => {
+            // A page from before binary transport can still use an updated server.
+            match tokio::task::spawn_blocking(move || {
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            })
+            .await
+            {
+                Ok(encoded) => reply["data"] = encoded.into(),
+                Err(_) => reply["error"] = "could not encode media".into(),
+            }
+            reply
+        }
+        Err(reason) => serde_json::json!({"type":"media_error","error":reason}),
+    };
+    reply["request_id"] = request_id;
+    Message::Text(reply.to_string().into())
+}
+
+async fn current_frame(state: &SharedState, frame: &Frame) -> bool {
+    let history = state.subtitles.read().await;
+    history.contains_key(&frame.id) && frame.contains(state.playback.borrow().time)
+}
+
 async fn media_reply(
     request: ProtocolRequest,
     state: &SharedState,
     low_priority: bool,
-) -> serde_json::Value {
-    let history = state.subtitles.read().await;
-    let (mut reply, job) = match prepare_media(request, &history) {
-        Ok(prepared) => prepared,
-        Err(reason) => return serde_json::json!({"type":"media_error","error":reason}),
+    binary_id: Option<u64>,
+) -> MediaResult {
+    let (reply, job) = {
+        let history = state.subtitles.read().await;
+        prepare_media(request, &history)?
     };
-    drop(history);
     let _prefetch = if low_priority {
         match timeout(Duration::from_secs(60), state.prefetch_slots.acquire()).await {
             Ok(Ok(permit)) => Some(permit),
-            _ => {
-                reply["data"] = serde_json::Value::Null;
-                reply["error"] = "prefetch queue timed out".into();
-                return reply;
-            }
+            _ => return Err("prefetch queue timed out"),
         }
     } else {
         None
     };
-    let result = match timeout(Duration::from_secs(30), state.media_slots.acquire()).await {
-        Ok(Ok(_slot)) => job.execute().await,
-        _ => Err("media queue timed out"),
-    };
-    match result {
-        Ok(data) => reply["data"] = data.into(),
-        Err(reason) => {
-            reply["data"] = serde_json::Value::Null;
-            reply["error"] = reason.into();
-        }
+    let _slot = timeout(Duration::from_secs(30), state.media_slots.acquire())
+        .await
+        .map_err(|_| "media queue timed out")?
+        .map_err(|_| "media queue closed")?;
+    if let Some(frame) = &job.frame
+        && current_frame(state, frame).await
+        && let Some(bytes) = state
+            .captures
+            .capture(&state.mpv_commands, frame.mode, binary_id)
+            .await
+        && current_frame(state, frame).await
+    {
+        debug!("Captured current frame from mpv");
+        return Ok((reply, bytes));
     }
-    reply
+    Ok((reply, job.execute(binary_id).await?))
 }
 
 fn prepare_media(
@@ -1253,6 +1300,63 @@ fn prepare_media(
 mod tests {
     use super::*;
 
+    #[test]
+    fn mpv_event_preserves_property_types_and_command_replies() {
+        for (id, data) in [
+            (7, serde_json::json!(1.25)),
+            (7, serde_json::Value::Null),
+            (8, serde_json::json!(true)),
+            (9, serde_json::json!(2)),
+            (1, serde_json::json!("line\nwith \"quotes\"")),
+            (10, serde_json::json!({"id":2,"lang":"ja"})),
+        ] {
+            let line =
+                serde_json::json!({"event":"property-change","id":id,"data":data,"name":"unused"})
+                    .to_string();
+            let event: MpvEvent = serde_json::from_str(&line).unwrap();
+            assert_eq!(event.id, Some(id));
+            assert_eq!(event.event, Some("property-change"));
+            assert_eq!(event.data.unwrap_or_default(), data);
+        }
+        let reply: MpvEvent =
+            serde_json::from_str(r#"{"request_id":105,"error":"success"}"#).unwrap();
+        assert_eq!(reply.request_id, Some(105));
+        assert_eq!(reply.error, Some("success"));
+        assert_eq!(reply.event, None);
+    }
+
+    #[test]
+    #[ignore = "manual release-mode comparison"]
+    fn measure_playhead_parsing() {
+        use std::{hint::black_box, time::Instant};
+        let line = r#"{"event":"property-change","id":7,"name":"time-pos","data":320.333333}"#;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..500_000 {
+                let json: serde_json::Value = serde_json::from_str(black_box(line)).unwrap();
+                black_box((
+                    json.get("event").and_then(|s| s.as_str()),
+                    json.get("id").and_then(|n| n.as_u64()),
+                    json.get("data").and_then(|n| n.as_f64()),
+                ));
+            }
+            let generic = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..500_000 {
+                let event: MpvEvent = serde_json::from_str(black_box(line)).unwrap();
+                black_box((
+                    event.event,
+                    event.id,
+                    event.data.as_ref().and_then(|n| n.as_f64()),
+                ));
+            }
+            eprintln!(
+                "500k time-pos messages: generic {generic:?}, typed {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
     fn line(id: u64) -> Subtitle {
         Subtitle {
             id,
@@ -1282,6 +1386,85 @@ mod tests {
             reply,
             serde_json::json!({"type":"thumbnail","id":1,"end_id":3})
         );
+    }
+
+    #[tokio::test]
+    async fn native_frame_in_selected_range_returns_binary_with_request_id() {
+        let commands = Arc::new(CommandQueue::new());
+        let state = SharedState::new(
+            commands.clone(),
+            ServerInfo {
+                page_path: PathBuf::new(),
+                ffmpeg_version: None,
+                install_dir: None,
+            },
+        );
+        let history = BTreeMap::from([(1, line(1)), (3, line(3))]);
+        let request = |config: &str| {
+            serde_json::from_value::<ProtocolRequest>(serde_json::json!({
+                "request":"thumbnail","id":1,"end_id":3,
+                "image_config":serde_json::from_str::<serde_json::Value>(config).unwrap(),
+            }))
+            .unwrap()
+        };
+        for config in [
+            r#"{}"#,
+            r#"{"mpv":"video","is_animated":true}"#,
+            r#"{"mpv":"video","format":"webp"}"#,
+            r#"{"mpv":"video","advanced_args":"-q:v 3"}"#,
+        ] {
+            assert!(
+                prepare_media(request(config), &history)
+                    .unwrap()
+                    .1
+                    .frame
+                    .is_none()
+            );
+        }
+        *state.subtitles.write().await = history;
+        state.playback.send_modify(|p| p.time = Some(3.5));
+        let mut jobs = ClientJobs::default();
+        let msg = r#"{"request":"thumbnail","id":1,"end_id":3,"request_id":513,"binary":true,"image_config":{"mpv":"subtitles"}}"#;
+        assert!(
+            handle_request(msg, 1, true, &state, &mut jobs, &mut 0)
+                .await
+                .is_none()
+        );
+        let line = timeout(Duration::from_secs(2), commands.next())
+            .await
+            .unwrap();
+        let ipc: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(ipc["command"][0], "screenshot-to-file");
+        assert_eq!(ipc["command"][2], "subtitles");
+        let path = ipc["command"][1].as_str().unwrap();
+        std::fs::write(path, [255, 216, 0, 255, 217]).unwrap();
+        state
+            .captures
+            .complete(ipc["request_id"].as_u64().unwrap(), true)
+            .await;
+        let Message::Binary(bytes) = jobs.set.join_next().await.unwrap().unwrap() else {
+            panic!("expected binary")
+        };
+        assert_eq!(&bytes[..8], &513u64.to_be_bytes());
+        assert_eq!(&bytes[8..], &[255, 216, 0, 255, 217]);
+        assert!(!std::path::Path::new(path).exists());
+    }
+
+    #[tokio::test]
+    async fn media_errors_stay_json_and_legacy_clients_get_base64() {
+        let id = serde_json::json!(42);
+        let failure = encode_reply(Err("failed"), id.clone(), true).await;
+        let success = encode_reply(
+            Ok((serde_json::json!({"type":"audio"}), vec![0, 1, 2])),
+            id.clone(),
+            false,
+        )
+        .await;
+        for (result, key, expected) in [(failure, "error", "failed"), (success, "data", "AAEC")] {
+            let reply: serde_json::Value = serde_json::from_str(result.to_text().unwrap()).unwrap();
+            assert_eq!(reply["request_id"], id);
+            assert_eq!(reply[key], expected);
+        }
     }
 
     #[tokio::test]

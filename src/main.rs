@@ -2,6 +2,7 @@ mod anki_window;
 mod event_loop;
 mod http_page;
 mod media;
+mod mpv_capture;
 mod mpv_commands;
 mod mpv_stream;
 mod self_update;
