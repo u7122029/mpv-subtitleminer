@@ -11,8 +11,14 @@ const TOAST_CONFIG = {
 
 export type ToastType = keyof typeof TOAST_CONFIG
 export type ToastAction = { label: string; onClick: () => void }
-export type Toast = { id: number; message: string; type: ToastType; action?: ToastAction }
-export type ToastOptions = { duration?: number; action?: ToastAction }
+export type Toast = {
+  id: number
+  message: string
+  type: ToastType
+  action?: ToastAction
+  undoId?: number
+}
+export type ToastOptions = { duration?: number; action?: ToastAction; undoId?: number }
 
 export const toastIcons: Record<ToastType, string> = Object.fromEntries(
   (Object.entries(TOAST_CONFIG) as [ToastType, (typeof TOAST_CONFIG)[ToastType]][]).map(
@@ -35,9 +41,10 @@ function pushToast(
   type: ToastType = 'info',
   duration = TOAST_DURATION,
   action?: ToastAction,
+  undoId?: number,
 ) {
   const id = nextToastId++
-  toasts.value.push({ id, message, type, action })
+  toasts.value.push({ id, message, type, action, undoId })
   window.setTimeout(() => dismissToast(id), duration)
   return id
 }
@@ -47,7 +54,7 @@ export type ToastApi = Record<ToastType, ToastFn>
 
 function createToast(type: ToastType): ToastFn {
   return (message: string, options?: ToastOptions) =>
-    pushToast(message, type, options?.duration ?? TOAST_DURATION, options?.action)
+    pushToast(message, type, options?.duration ?? TOAST_DURATION, options?.action, options?.undoId)
 }
 
 const toastTypes = Object.keys(TOAST_CONFIG) as ToastType[]
