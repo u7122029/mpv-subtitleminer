@@ -49,6 +49,7 @@ struct MpvEvent<'a> {
     request_id: Option<u64>,
     error: Option<&'a str>,
     data: Option<serde_json::Value>,
+    args: Option<Vec<String>>,
 }
 
 /// Parses an ASS timestamp `H:MM:SS.cc` (centiseconds) into absolute seconds.
@@ -285,6 +286,8 @@ struct SharedState {
     /// Raw IPC command lines for mpv (e.g. seeks from the page), written by `handle_mpv`.
     mpv_commands: Arc<CommandQueue>,
     playback: watch::Sender<Playback>,
+    miners: std::sync::Mutex<HashMap<u64, tokio::sync::mpsc::Sender<Mine>>>,
+    mining: Arc<Semaphore>,
     captures: Captures,
     /// Sent to each client on connect (`server_info`), for the page's setup checklist and
     /// update notice.
@@ -322,6 +325,8 @@ impl SharedState {
             recent: Mutex::new(RecentSubtitles::new(512)),
             mpv_commands,
             playback: watch::channel(Playback::default()).0,
+            miners: Default::default(),
+            mining: Arc::new(Semaphore::new(1)),
             captures: Captures::default(),
             info,
             update_events: broadcast::channel(16).0,
@@ -329,6 +334,86 @@ impl SharedState {
             cleared_through: AtomicU64::new(0),
         })
     }
+
+    fn osd(&self, message: &str) {
+        let text: String = message.chars().take(180).collect();
+        let cmd = serde_json::json!({"command":["show-text", text, 4000]});
+        let _ = self.mpv_commands.push(format!("{cmd}\n"));
+    }
+
+    async fn mine(self: &Arc<Self>, path: &str, dialogue: &str, delay: f64) {
+        let Ok(permit) = self.mining.clone().try_acquire_owned() else {
+            self.osd("Anki send already in progress");
+            return;
+        };
+        let page = {
+            let mut pages = self.miners.lock().unwrap();
+            pages.retain(|_, tx| !tx.is_closed());
+            if pages.len() != 1 {
+                self.osd(if pages.is_empty() {
+                    "Open the mining page with Ctrl+o"
+                } else {
+                    "Select this video in only one mining page"
+                });
+                return;
+            }
+            pages.values().next().unwrap().clone()
+        };
+        // Match the actual on-screen ASS events, even after a seek or track switch.
+        let rows = self.subtitles.read().await;
+        let ids: Vec<_> = dialogue
+            .lines()
+            .filter_map(parse_ass_dialogue)
+            .filter_map(|(start, end, style, name, text)| {
+                rows.values()
+                    .rev()
+                    .find(|row| {
+                        row.track == SubtitleTrack::Primary
+                            && row.media_path == path
+                            && row.sub_start == start + delay
+                            && row.sub_end == end + delay
+                            && row.style == style
+                            && row.name == name
+                            && row.text == text
+                    })
+                    .map(|row| row.id)
+            })
+            .collect();
+        drop(rows);
+        if ids.is_empty() {
+            self.osd("Current subtitle unavailable. Check the timeline.");
+            return;
+        }
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let request = Mine {
+            started_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            token: uuid::Uuid::new_v4().to_string(),
+            ids,
+            reply,
+        };
+        if page.try_send(request).is_err() {
+            self.osd("Mining page unavailable");
+            return;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            match timeout(Duration::from_secs(300), result).await {
+                Ok(Ok(message)) => state.osd(&message),
+                _ => state.osd("No confirmation. Check Anki before retrying."),
+            }
+        });
+    }
+}
+
+struct Mine {
+    started_ms: u64,
+    token: String,
+    ids: Vec<u64>,
+    reply: tokio::sync::oneshot::Sender<String>,
 }
 
 async fn query_mpv_property(
@@ -563,6 +648,13 @@ async fn handle_mpv(
         let Ok(event) = serde_json::from_str::<MpvEvent>(&line) else {
             continue;
         };
+        if event.event == Some("client-message")
+            && let Some([name, path, dialogue]) = event.args.as_deref()
+            && name == "subtitleminer-mine"
+        {
+            state.mine(path, dialogue, current_sub_delay).await;
+            continue;
+        }
         if event.event != Some("property-change") {
             if let Some(id) = event.request_id
                 && id >= 100
@@ -782,6 +874,8 @@ fn check_origin(req: &Request, response: Response) -> Result<Response, ErrorResp
 #[derive(Default)]
 struct ClientJobs {
     set: JoinSet<Message>,
+    mining_tx: Option<tokio::sync::mpsc::Sender<Mine>>,
+    pending_mine: Option<Mine>,
     /// By request_id, so the page can cancel a prefetch it no longer needs.
     by_request: HashMap<u64, AbortHandle>,
 }
@@ -816,7 +910,11 @@ async fn handle_client(
         ws_tx.send(Message::Text(msg.to_string().into())).await?;
     }
     // Dropping the set on EOF or send failure aborts this client's queued and running work.
-    let mut jobs = ClientJobs::default();
+    let (tx, mut mining_rx) = tokio::sync::mpsc::channel(1);
+    let mut jobs = ClientJobs {
+        mining_tx: Some(tx),
+        ..Default::default()
+    };
     let tracks = state.current_tracks.read().await.message();
     ws_tx.send(Message::Text(tracks.to_string().into())).await?;
 
@@ -882,6 +980,13 @@ async fn handle_client(
                 ws_tx.send(Message::Text(msg.to_string().into())).await?;
             }
 
+            Some(mine) = mining_rx.recv() => {
+                if mine.reply.is_closed() { continue; }
+                let msg = serde_json::json!({"type":"mine", "ids":mine.ids, "token":mine.token, "started_ms":mine.started_ms});
+                jobs.pending_mine = Some(mine);
+                ws_tx.send(Message::Text(msg.to_string().into())).await?;
+            }
+
             Ok(status) = update_rx.recv() => {
                 ws_tx.send(Message::Text(status.into())).await?;
             }
@@ -917,6 +1022,13 @@ async fn handle_client(
 #[derive(Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 enum ProtocolRequest {
+    MiningPage {
+        active: bool,
+    },
+    MiningResult {
+        token: String,
+        message: String,
+    },
     Thumbnail {
         id: u64,
         end_id: Option<u64>,
@@ -941,21 +1053,30 @@ enum ProtocolRequest {
     /// Sent by the page once connected: the current file's lines newer than `after_id`
     /// (the newest it already has from this server session, 0 after a reload), so a
     /// reloaded or reconnected page doesn't start with an empty timeline.
-    History { after_id: Option<u64> },
+    History {
+        after_id: Option<u64>,
+    },
     /// Scrubbing the playhead on the timeline's ruler. `exact` is false while dragging
     /// (keyframe seeks keep up with the pointer) and true on release.
-    Seek { time: f64, exact: Option<bool> },
+    Seek {
+        time: f64,
+        exact: Option<bool>,
+    },
     /// The page's play/pause button and space-bar hotkey.
     TogglePause,
     /// Abandon a media request (by its request_id), e.g. a prefetch for a selection that
     /// has since changed. No reply is sent for the cancelled request.
-    Cancel { cancel_id: u64 },
+    Cancel {
+        cancel_id: u64,
+    },
     /// After the page opens a card in Anki's browser: bring Anki's windows to the front,
     /// which the page can't do itself.
     FocusAnki,
     /// The page's "Update" button: install release `v<version>` over this installation,
     /// then have the mpv script restart the server. Progress goes out as `update_status`.
-    Update { version: String },
+    Update {
+        version: String,
+    },
 }
 
 /// The script-message the mpv script waits for before it treats the server as started.
@@ -1076,6 +1197,22 @@ async fn handle_request(
     };
 
     match request {
+        ProtocolRequest::MiningPage { active } => {
+            let mut pages = state.miners.lock().unwrap();
+            pages.retain(|id, tx| *id != client_id && !tx.is_closed());
+            if active && let Some(tx) = &jobs.mining_tx {
+                pages.insert(client_id, tx.clone());
+            }
+            None
+        }
+        ProtocolRequest::MiningResult { token, message } => {
+            if jobs.pending_mine.as_ref().is_some_and(|m| m.token == token)
+                && let Some(mine) = jobs.pending_mine.take()
+            {
+                let _ = mine.reply.send(message);
+            }
+            None
+        }
         ProtocolRequest::Update { version } => start_update(client_id, local, version, state),
         ProtocolRequest::Clear => {
             state.recent.lock().await.clear();
@@ -1385,6 +1522,56 @@ mod tests {
         assert_eq!(
             reply,
             serde_json::json!({"type":"thumbnail","id":1,"end_id":3})
+        );
+    }
+
+    #[tokio::test]
+    async fn mine_routes_once_and_only_accepts_the_matching_result() {
+        let commands = Arc::new(CommandQueue::new());
+        let state = SharedState::new(
+            commands.clone(),
+            ServerInfo {
+                page_path: PathBuf::new(),
+                ffmpeg_version: None,
+                install_dir: None,
+            },
+        );
+        state.subtitles.write().await.insert(1, line(1));
+        let dialogue = "Dialogue: 0,0:00:00.50,0:00:01.50,,,0,0,0,,line 1";
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let mut jobs = ClientJobs {
+            mining_tx: Some(tx),
+            ..Default::default()
+        };
+        let mut last = 0;
+        let register = r#"{"request":"mining_page","active":true}"#;
+        handle_request(register, 1, true, &state, &mut jobs, &mut last).await;
+        let (other, other_rx) = tokio::sync::mpsc::channel(1);
+        state.miners.lock().unwrap().insert(2, other);
+        state.mine("test.mkv", dialogue, 0.5).await;
+        assert!(commands.next().await.contains("only one"));
+        assert!(rx.try_recv().is_err());
+        drop(other_rx);
+        state.mine("other.mkv", dialogue, 0.5).await;
+        assert!(commands.next().await.contains("unavailable"));
+        state.mine("test.mkv", dialogue, 0.5).await;
+        let mine = rx.try_recv().unwrap();
+        assert_eq!(mine.ids, vec![1]);
+        let token = mine.token.clone();
+        jobs.pending_mine = Some(mine);
+        state.mine("test.mkv", dialogue, 0.5).await;
+        assert!(commands.next().await.contains("already in progress"));
+        for key in ["wrong", token.as_str()] {
+            let reply =
+                serde_json::json!({"request":"mining_result","message":"Saved","token":key});
+            handle_request(&reply.to_string(), 1, true, &state, &mut jobs, &mut last).await;
+            assert_eq!(jobs.pending_mine.is_some(), key == "wrong");
+        }
+        assert!(
+            timeout(Duration::from_secs(1), commands.next())
+                .await
+                .unwrap()
+                .contains("Saved")
         );
     }
 

@@ -104,11 +104,20 @@ Before confirming an update, review the templates, shared styling, missing field
 
 A message confirms the card was saved. Its **Browse** button opens the card in Anki.
 
+#### Mining from mpv and undoing edits
+
+With the page connected, press **Ctrl+m** while a primary subtitle is on screen. The page sends that line and its automatically matched translation to the word card using the current target and example mode. Without a selection it looks up the picked card or the newest eligible card. Any lines selected in the browser stay selected. mpv shows the result. If confirmation is lost, check Anki before trying again.
+
+Keep just one page focused on that video. When multiple visible primary lines overlap, select the intended lines and send from the page. Change `mine_key` in `script-opts/mpv-subtitleminer.conf` to rebind the shortcut, or leave it empty to disable it. Restart mpv after changing the setting.
+
+Choose **Undo** on a confirmation or open **Recent changes** for the last ten word-card edits in this tab. Undo restores fields changed by filling, appending, overwriting or deleting an example. It stops if those fields have changed in Anki. Tags, uploaded files and newly created sentence cards are left alone. Reloading clears the history.
+
 #### Handy keys
 
 | Where | Key                 | Does                                |
 | ----- | ------------------- | ----------------------------------- |
 | mpv   | <kbd>Ctrl+o</kbd>   | Open the page                       |
+| mpv   | <kbd>Ctrl+m</kbd>   | Send current line to the word card  |
 | mpv   | <kbd>Ctrl+a</kbd>   | Stop or start the server            |
 | mpv   | <kbd>Ctrl+e</kbd>   | Show or hide the secondary subtitle |
 | Page  | <kbd>Space</kbd>    | Play or pause                       |

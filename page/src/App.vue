@@ -22,6 +22,7 @@
     type Ref,
   } from 'vue'
   import { useToast } from './composables/useToast'
+  import { useMining } from './composables/useMining'
   import { useWebSocket } from './composables/useWebSocket'
   import { usePageVisible } from './composables/usePageVisible'
   import { useMediaRequests } from './composables/useMediaRequests'
@@ -1342,7 +1343,24 @@
   const selectionBarRef = ref<HTMLElement | null>(null)
   const selectionBarHeight = ref(0)
   let selectionBarObserver: ResizeObserver | null = null
-  const sendingToAnki = ref(false)
+  const { recent, writeFields, undo, runCardFlow, sendingToAnki } = useMining<SubtitleMessage>(
+    anki,
+    toast,
+    {
+      busy: () => installingNoteTypes.value || deletingExample.value !== null,
+      selection: () => [getSelectedMessages(), getSelectedSecondaryMessages()],
+      generation: () => selectionGeneration,
+      clear: () => clearSelection(),
+      browse: (id) => void browseFromToast(id),
+      restored: (id) => {
+        if (effectiveTargetNote.value?.noteId === id) {
+          exampleModeOverride.value = null
+          overwriteIndex.value = null
+        }
+        void updateTargetCardPreview(true)
+      },
+    },
+  )
   const targetCardPreview = ref<string | null>(null)
   const loadingTargetCard = ref(false)
 
@@ -1433,6 +1451,14 @@
       if (typeof type !== 'string') return
       const d = data
       const source = sourceFor(port)
+      if (type === 'mine' && typeof d.token === 'string' && Array.isArray(d.ids)) {
+        const token = d.token
+        const session = source.session
+        void mineFromMpv(port, d.ids, asNumber(d.started_ms) ?? 0).then((message) => {
+          ws.send({ request: 'mining_result', token, message, session_id: session }, port)
+        })
+        return
+      }
       if (type === 'media_changed') {
         const path = asString(d.path)
         if (path !== source.path) {
@@ -1470,6 +1496,7 @@
         // Fill in the lines this page hasn't seen: all of the current file's recent lines
         // after a reload, or the ones that came in while it was disconnected.
         ws.send({ request: 'history', after_id: source.lastId, session_id: session }, port)
+        if (port === activePort.value) ws.send({ request: 'mining_page', active: true }, port)
         return
       }
 
@@ -1576,6 +1603,15 @@
     stopAudio()
   }
   watch(activePort, resetPreview, { flush: 'sync' })
+  watch(
+    activePort,
+    (port, old) => {
+      if (old !== undefined) ws.send({ request: 'mining_page', active: false }, old)
+      if (port !== undefined && sourceFor(port).info)
+        ws.send({ request: 'mining_page', active: true }, port)
+    },
+    { flush: 'sync' },
+  )
   watch(
     ws.connectedPorts,
     (ports, previous) => {
@@ -1833,9 +1869,7 @@
   // falls within the primary selection's span (plus a little slack for timing drift).
   // Clicking any secondary line switches to that manual selection instead.
   const AUTO_MATCH_SLACK_SEC = 0.3
-  const autoSecondaryMatches = computed((): SubtitleMessage[] => {
-    if (selectedSecondary.value.size > 0 || selectedMessages.value.size === 0) return []
-    const primary = getSelectedMessages()
+  function matchingTranslations(primary: SubtitleMessage[]) {
     if (primary.length === 0) return []
     const start = Math.min(...primary.map((m) => m.sub_start)) - AUTO_MATCH_SLACK_SEC
     const end = Math.max(...primary.map((m) => m.sub_end)) + AUTO_MATCH_SLACK_SEC
@@ -1843,7 +1877,10 @@
       const mid = (m.sub_start + m.sub_end) / 2
       return mid >= start && mid <= end
     })
-  })
+  }
+  const autoSecondaryMatches = computed(() =>
+    selectedSecondary.value.size ? [] : matchingTranslations(getSelectedMessages()),
+  )
   const autoSecondaryUids = computed(() => new Set(autoSecondaryMatches.value.map((m) => m.uid)))
   const isAutoSecondary = (uid: string) => autoSecondaryUids.value.has(uid)
 
@@ -2022,9 +2059,11 @@
       if (JSON.stringify(current) !== JSON.stringify(expected)) {
         throw new Error('The card was changed in Anki. Check its examples and try again.')
       }
-      await anki.updateNoteFields(
-        note.noteId,
+      const label = `Deleted example #${index + 1} on note #${note.noteId}`
+      const change = await writeFields(
+        note,
         deleteExample(noteFieldGetter(note), settings.value.anki.word, index),
+        label,
       )
       // Keep an "Overwrite #k" choice pointing at the same example.
       if (effectiveTargetNote.value?.noteId === shown.noteId && overwriteIndex.value !== null) {
@@ -2035,7 +2074,7 @@
           overwriteIndex.value--
         }
       }
-      toast.success(`Deleted example #${index + 1}`)
+      if (change) toast.success(label, { undoId: change.id })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete the example')
     } finally {
@@ -2343,58 +2382,6 @@
   const joinCleaned = (msgs: SubtitleMessage[], clean: (s: string) => string) =>
     msgs.map((m) => clean(m.subtitle)).join(' ')
 
-  type CardFlowSelection = {
-    primaryMsgs: SubtitleMessage[]
-    secondaryMsgs: SubtitleMessage[]
-    first: SubtitleMessage | undefined
-    last: SubtitleMessage | undefined
-    mediaId: number
-  }
-
-  // Shared scaffolding for the word-card and sentence-card flows: selection and
-  // anchor bookkeeping, in-flight/error state, and the success-toast lifecycle.
-  // `run` does the flow-specific Anki work and returns the touched note id, or
-  // null to finish quietly (nothing to write).
-  const runCardFlow = async (
-    errorFallback: string,
-    successMessage: (count: number) => string,
-    run: (sel: CardFlowSelection) => Promise<number | null>,
-  ) => {
-    if (writing.value) return
-    const generation = selectionGeneration
-    const primaryMsgs = getSelectedMessages()
-    const secondaryMsgs = getSelectedSecondaryMessages()
-    const range = getSelectionRange() // primary first/last (audio/image come from primary)
-    const first = range?.first
-    const last = range?.last
-
-    // State is tracked against an anchor: the primary selection if any, else the secondary.
-    const anchor = primaryMsgs[0] ?? secondaryMsgs[0]
-    if (!anchor) return
-    const mediaId = first?.id ?? anchor.id
-    sendingToAnki.value = true
-
-    try {
-      const noteId = await run({ primaryMsgs, secondaryMsgs, first, last, mediaId })
-      if (noteId === null) return
-      if (generation === selectionGeneration) clearSelection()
-      const count = primaryMsgs.length + secondaryMsgs.length
-      toast.success(successMessage(count), {
-        duration: 5000,
-        action: {
-          label: 'Browse',
-          onClick: () => {
-            void browseFromToast(noteId)
-          },
-        },
-      })
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : errorFallback)
-    } finally {
-      sendingToAnki.value = false
-    }
-  }
-
   const escapeHtml = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -2431,27 +2418,57 @@
     })
   }
 
-  const sendSelectionToAnki = async () => {
-    if (!ankiConfigured.value) return
+  async function mineFromMpv(port: number, ids: JsonValue[], started: number) {
+    // A suspended tab can deliver a keypress long after the target card has changed.
+    if (Date.now() - started > 10000) return 'Shortcut expired. Check the mining page.'
+    if (port !== activePort.value) return 'Select this video on the mining page'
+    const lines = primaryMessages.value.filter((m) => ids.includes(m.id))
+    if (lines.length !== 1)
+      return lines.length
+        ? 'Overlapping subtitles. Select one on the page.'
+        : 'Current line hidden or missing from the timeline'
+    return sendSelectionToAnki([lines, matchingTranslations(lines)], started)
+  }
+  const sendSelectionToAnki = async (
+    shortcut?: [SubtitleMessage[], SubtitleMessage[]],
+    started = Date.now(),
+  ) => {
+    if (!ankiConfigured.value) return 'Configure the word note type on the mining page'
     let successMessage = ''
-    await runCardFlow(
+    return runCardFlow(
       'Failed to add to Anki',
       (count) => successMessage || `Added ${count} subtitle(s) to Anki`,
       async ({ primaryMsgs, secondaryMsgs, first, last, mediaId }) => {
         const { sentenceField, secondaryField, audioField, imageField } = settings.value.anki.word
 
         const picked = pickedTarget.value
-        const shown = effectiveTargetNote.value
+        const checkSettings = guardSettings()
+        const generation = selectionGeneration
+        const { noteType, deck, frontField } = settings.value.anki.word
+        // Without a selection the page does not poll Anki. Resolve the target once, under the write lock.
+        const lookup = shortcut && !hasSelection.value
+        const shown = lookup
+          ? picked
+            ? await anki.getNote(picked.noteId)
+            : await anki.getLastNote(noteType, deck)
+          : effectiveTargetNote.value
+        checkSettings()
+        if (lookup && (generation !== selectionGeneration || picked !== pickedTarget.value))
+          throw new Error('Target changed. Check the mining page.')
+        if (lookup && !shown) throw new Error('No matching card in Anki.')
         if (!shown || (picked && picked.noteId !== shown.noteId))
           throw new Error('Wait for the target card to load.')
         if (alignmentWarning(shown)) throw new Error(alignmentWarning(shown))
-        const checkSettings = guardSettings()
-        const mode = exampleMode.value
-        const index = overwriteIndex.value
+        const mode = lookup ? defaultExampleMode(shown) : exampleMode.value
+        const index = lookup ? null : overwriteIndex.value
         const expected = index === null ? undefined : noteExamples(shown)[index]
-        const label = picked?.label ?? targetCardPreview.value ?? ''
+        const label =
+          picked?.label ??
+          (lookup
+            ? shown.fields[frontField]?.value.replace(/<[^>]*>/g, '').slice(0, 50)
+            : targetCardPreview.value) ??
+          ''
         const tags = [...settings.value.anki.word.tags]
-        const generation = selectionGeneration
 
         // The age limit guards the automatic "newest card" choice against adding to a
         // stale card by accident; a card picked by hand is used whatever its age.
@@ -2568,7 +2585,17 @@
         ) {
           throw new Error('Card fields changed in Anki. Review them before filling.')
         }
-        await anki.updateNoteFields(targetNote.noteId, fieldUpdates)
+        if (
+          shortcut &&
+          (Date.now() - started > 270000 ||
+            !first ||
+            activePort.value !== first.sourcePort ||
+            !ws.connectedPorts.value.includes(first.sourcePort) ||
+            !primaryMessages.value.some((m) => m.uid === first?.uid))
+        )
+          throw new Error('Shortcut expired or video changed. Check the mining page.')
+        const change = await writeFields(targetNote, fieldUpdates, successMessage)
+        if (!change) return null
         if (
           generation === selectionGeneration &&
           picked === pickedTarget.value &&
@@ -2591,8 +2618,9 @@
             toast.warning(`Card updated, but adding tags failed: ${reason}`)
           }
         }
-        return targetNote.noteId
+        return change
       },
+      shortcut,
     )
   }
 
@@ -2851,6 +2879,21 @@
         <button class="btn" type="button" @click="ws.connect">Connect</button>
         <button class="btn ghost" type="button" @click="ws.disconnect">Disconnect</button>
         <button class="btn ghost" type="button" @click="clearMessages">Clear</button>
+        <details v-if="recent.length" class="recent">
+          <summary class="btn">Recent changes</summary>
+          <div class="recent-list">
+            <small>Undo restores example fields only. Tags and uploaded files stay in Anki.</small>
+            <div v-for="entry in recent" :key="entry.id">
+              <span>{{ entry.label }}</span>
+              <button class="btn" type="button" @click="browseFromToast(entry.noteId)">
+                Browse
+              </button>
+              <button class="btn" type="button" :disabled="writing" @click="undo(entry.id)">
+                Undo
+              </button>
+            </div>
+          </div>
+        </details>
         <button class="btn ghost" type="button" @click="openSettings()">⚙ Settings</button>
       </div>
       <NowPlaying
@@ -3279,7 +3322,7 @@
                 ? 'Adds to the card you picked'
                 : 'Adds to your newest card'
           "
-          @click="sendSelectionToAnki"
+          @click="sendSelectionToAnki()"
         >
           Add to word card<template v-if="pickedTarget">: {{ pickedTarget.label }}</template
           ><template v-else-if="targetCardPreview">: {{ targetCardPreview }}</template>
@@ -3920,6 +3963,14 @@
           >
             <span class="icon">{{ toastIcons[t.type] }}</span>
             <span class="message">{{ t.message }}</span>
+            <button
+              v-if="t.undoId && recent.some((entry) => entry.id === t.undoId)"
+              class="btn inline"
+              :disabled="writing"
+              @click.stop="undo(t.undoId)"
+            >
+              Undo
+            </button>
             <button v-if="t.action" class="btn inline" @click.stop="t.action.onClick">
               {{ t.action.label }}
             </button>
@@ -5333,6 +5384,29 @@
     color: #ef4444;
   }
 
+  .recent-list {
+    position: absolute;
+    right: 16px;
+    top: 100%;
+    z-index: 55;
+    width: min(420px, 80vw);
+    max-height: 60vh;
+    overflow: auto;
+    padding: 12px;
+    background: #1b2028;
+    border: 1px solid #2c343f;
+    border-radius: 8px;
+  }
+  .recent-list div {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin-top: 8px;
+  }
+  .recent-list span {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
   .toast-stack {
     position: fixed;
     bottom: 20px;

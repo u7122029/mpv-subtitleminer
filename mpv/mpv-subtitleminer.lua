@@ -13,6 +13,7 @@ local opts = {
   -- Either adjust settings here OR in script-opts/mpv-subtitleminer.conf
   ports = { 61777, 61778, 61779, 61780, 61781 },
   auto_start = true,
+  mine_key = "Ctrl+m",
   -- Load a translation track as mpv's secondary subtitle when a file opens,
   -- so the web page receives both languages without switching tracks.
   auto_secondary_sub = true,
@@ -577,6 +578,22 @@ mp.register_script_message("restart-subtitleminer", restart_server)
 mp.add_key_binding("Ctrl+a", "toggle-subtitleminer", toggle_server)
 mp.register_script_message("open-subtitleminer-page", function() open_page() end)
 mp.add_key_binding("Ctrl+o", "open-subtitleminer-page", function() open_page() end)
+
+if opts.mine_key ~= "" then
+  mp.add_key_binding(opts.mine_key, "mine-current-subtitle", function()
+    if not server_running then
+      osd("Start the server with Ctrl+a", 3)
+      return
+    end
+    local dialogue = mp.get_property("sub-text/ass-full", "")
+    if dialogue == "" then
+      osd("No primary subtitle on screen", 3)
+      return
+    end
+    osd("Sending to Anki…", 2)
+    mp.commandv("script-message", "subtitleminer-mine", mp.get_property("path", ""), dialogue)
+  end)
+end
 
 mp.register_event("shutdown", function()
   if startup_timer then
