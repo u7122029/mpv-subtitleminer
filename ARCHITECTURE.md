@@ -56,8 +56,8 @@ The [mining composable](page/src/composables/useMining.ts) already handles coord
 
 ### 3. Separate server services
 
-- [ ] Split `src/event_loop.rs` into connection routing, player state, subtitle history, media dispatch and mining coordination. Start with history, whose replay and eviction behavior can be tested independently.
-- [ ] Check shared message fixtures in Rust and TypeScript, including malformed messages, range IDs, errors, cancellation and binary replies.
+- [x] Split `src/event_loop.rs` into connection routing, player state, subtitle history, media dispatch and mining coordination. Start with history, whose replay and eviction behavior can be tested independently. ([#37](https://github.com/u7122029/mpv-subtitleminer/pull/37))
+- [x] Check shared message fixtures in Rust and TypeScript, including malformed messages, range IDs, errors, cancellation and binary replies. ([#37](https://github.com/u7122029/mpv-subtitleminer/pull/37))
 
 **Verify** a slow encoder leaves playback and subtitle delivery responsive, and lag recovery preserves order without duplicate lines.
 
