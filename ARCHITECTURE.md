@@ -63,10 +63,10 @@ The [mining composable](page/src/composables/useMining.ts) already handles coord
 
 ### 4. Coordinate media work and measure timeline costs
 
-- [ ] Separate extraction planning from execution. Test capture eligibility, range bounds, padding and fallback to ffmpeg without starting a player.
-- [ ] Centralize scheduling around the existing limits. Prioritize mining, then explicit previews, then prefetch.
-- [ ] Share identical work across consumers. Include session, media, track, range and encoding options in the key. Cancel the underlying job only when the last consumer releases it.
-- [ ] Give one browser module ownership of cached blobs, object URLs and eviction. Measure scrolling and memory at the full timeline window before introducing virtualization.
+- [x] Separate extraction planning from execution. Test capture eligibility, range bounds, padding and fallback to ffmpeg without starting a player. ([#38](https://github.com/u7122029/mpv-subtitleminer/pull/38))
+- [x] Centralize scheduling around the existing limits. Prioritize mining, then explicit previews, then prefetch. ([#38](https://github.com/u7122029/mpv-subtitleminer/pull/38))
+- [x] Share identical work across consumers. Include session, media, track, range and encoding options in the key. Cancel the underlying job only when the last consumer releases it. ([#38](https://github.com/u7122029/mpv-subtitleminer/pull/38))
+- [x] Give one browser module ownership of cached blobs, object URLs and eviction. Measure scrolling and memory at the full timeline window before introducing virtualization. ([#38](https://github.com/u7122029/mpv-subtitleminer/pull/38))
 
 **Verify** a cancelled hover cannot interrupt a send using the same clip. Manually record time to first preview and retained memory before and after repeated selection changes, and note the results in the pull request.
 
