@@ -1,13 +1,25 @@
+// Media requests to the servers: one pending request per key, however many consumers want
+// it, matched to its reply by request id.
 import { reactive } from 'vue'
 import type { JsonObject } from '../types/json'
+
+/**
+ * Who is waiting: `low` is a prefetch nobody needs yet (quiet, and cancellable by
+ * `abandon`), `normal` a preview someone is looking at, `high` a card being sent. The
+ * server runs higher priorities first.
+ */
+export type MediaPriority = 'low' | 'normal' | 'high'
+const RANK: Record<MediaPriority, number> = { low: 0, normal: 1, high: 2 }
 
 interface Pending {
   key: string
   port: number
   promise: Promise<Blob>
   finish: (data: Blob | null, reason: string) => void
-  /** A prefetch nobody is waiting on yet: quiet, and cancellable by `abandon`. */
-  lowPriority: boolean
+  /** The highest priority of its consumers. Never drops. */
+  priority: MediaPriority
+  /** Prefetches still wanting it; while only prefetches do, the last to abandon cancels. */
+  prefetches: number
 }
 
 interface MediaRequests {
@@ -19,7 +31,7 @@ interface MediaRequests {
     payload: JsonObject,
     duration: number,
     animated?: boolean,
-    lowPriority?: boolean,
+    priority?: MediaPriority,
   ) => Promise<Blob>
   receiveBinary: (frame: Blob, port: number) => Promise<void>
   receive: (reply: JsonObject, port: number) => void
@@ -41,15 +53,22 @@ export function useMediaRequests(
     payload: JsonObject,
     duration: number,
     animated = false,
-    lowPriority = false,
+    priority: MediaPriority = 'normal',
   ) {
     const existingId = byKey.get(key) ?? -1
     const existing = pending.get(existingId)
     if (existing) {
-      // Someone now needs a prefetch that's already running: keep it, and show it loading.
-      if (!lowPriority && existing.lowPriority) {
-        existing.lowPriority = false
+      if (priority === 'low') existing.prefetches++
+      if (RANK[priority] > RANK[existing.priority]) {
+        // Someone now needs what was only a prefetch, or a send needs a preview: keep the
+        // job, show it loading, and let the server run it sooner.
+        existing.priority = priority
         loadingMedia[key] = existingId
+        try {
+          send({ request: 'prioritize', prioritize_id: existingId, priority }, existing.port)
+        } catch {
+          // Disconnected: the request fails with the connection.
+        }
       }
       return existing.promise
     }
@@ -72,15 +91,22 @@ export function useMediaRequests(
         else reject(new Error(`${label} failed: ${reason}`))
       }
     })
-    pending.set(id, { key, port, promise, finish, lowPriority })
+    pending.set(id, {
+      key,
+      port,
+      promise,
+      finish,
+      priority,
+      prefetches: priority === 'low' ? 1 : 0,
+    })
     byKey.set(key, id)
-    if (!lowPriority) loadingMedia[key] = id
+    if (priority !== 'low') loadingMedia[key] = id
     try {
       const body = {
         ...payload,
         binary: true,
         request_id: id,
-        ...(lowPriority ? { priority: 'low' } : {}),
+        ...(priority === 'normal' ? {} : { priority }),
       }
       if (!send(body, port)) finish(null, 'disconnected')
     } catch (err) {
@@ -126,11 +152,16 @@ export function useMediaRequests(
     }
   }
 
-  /** Drops a prefetch that's no longer wanted, and tells the server to stop encoding it. */
+  /**
+   * A prefetch no longer wants `key`. When no one else does either, the request fails and
+   * the server stops encoding it; a preview or send sharing it is never interrupted.
+   */
   function abandon(key: string) {
     const id = byKey.get(key)
     const entry = id === undefined ? undefined : pending.get(id)
-    if (!entry?.lowPriority) return
+    if (!entry || entry.prefetches === 0) return
+    entry.prefetches--
+    if (entry.priority !== 'low' || entry.prefetches > 0) return
     entry.finish(null, 'no longer needed')
     try {
       send({ request: 'cancel', cancel_id: id! }, entry.port)

@@ -12,7 +12,14 @@
   import { useMining } from './composables/useMining'
   import { useWebSocket } from './composables/useWebSocket'
   import { usePageVisible } from './composables/usePageVisible'
-  import { useMediaRequests } from './composables/useMediaRequests'
+  import {
+    useMediaStore,
+    type AudioParams,
+    type ImageParams,
+    type MediaKind,
+    type MediaSpec,
+  } from './composables/useMediaStore'
+  import type { MediaPriority } from './composables/useMediaRequests'
   import { useAnkiModels } from './composables/useAnkiModels'
   import { usePlayerSessions } from './composables/usePlayerSessions'
   import { useSelection } from './composables/useSelection'
@@ -36,7 +43,7 @@
     type LatestRelease,
     type UpdatePhase,
   } from './services/updates'
-  import { isJsonObject, type JsonObject, type JsonValue } from './types/json'
+  import { isJsonObject, type JsonValue } from './types/json'
   import type {
     CardStyle,
     MediaSettings,
@@ -57,7 +64,6 @@
   import { applyCleanRegex, titleFromMediaPath as titleFromPath } from './utils/text'
   import { formatAge } from './utils/time'
   import { connectionPorts, pickActivePort, servingPort } from './utils/ports'
-  import { MediaCache } from './utils/mediaCache'
   import {
     alignmentWarning,
     cardLabel,
@@ -141,13 +147,8 @@
     settings.value.cardStyle = next.cardStyle
     settings.value.display = next.display
     if (mediaSettingsChanged) {
-      mediaRequests.cancel('media settings changed')
-      mediaCache.clear()
-      for (const session of sessions.all())
-        for (const msg of session.messages) {
-          msg.audio = undefined
-          msg.thumbnail = undefined
-        }
+      // Also detaches every line's cached screenshot and audio.
+      mediaStore.clear('media settings changed')
     }
     showSettings.value = false
     toast.success('Settings saved')
@@ -277,34 +278,24 @@
     }
   }
 
-  // ── Media requests and the page's media cache ──────────────────────────────────────────
-  const mediaRequests = useMediaRequests((payload, port) => ws.send(payload, port))
-  const { loadingMedia } = mediaRequests
-
+  // ── Media: requests, cache and object URLs (see useMediaStore) ────────────────────────
   // Equivalent payload budget to the old 48 million base64 characters.
   const MEDIA_CACHE_BYTES = 36_000_000
-  type MediaKind = 'audio' | 'thumbnail'
-  interface CachedMedia {
-    data: Blob
-    media: EncodedMedia
-    line?: { msg: SubtitleMessage; type: MediaKind }
-  }
-  const mediaCache = new MediaCache<CachedMedia>(MEDIA_CACHE_BYTES, (_key, entry) => {
-    if (entry.media.url) URL.revokeObjectURL(entry.media.url)
-    const line = entry.line
-    if (line && line.msg[line.type]?.data === entry.media.data) line.msg[line.type] = undefined
+  const mediaStore = useMediaStore({
+    send: (payload, port) => ws.send(payload, port),
+    isShown: (line) =>
+      sessions.sessionFor(line.sourcePort).messages.some((m) => m.uid === line.uid),
+    maxBytes: MEDIA_CACHE_BYTES,
   })
-  // Keys are `kind|line uid|end line id|settings`.
-  const cachedLineUid = (key: string) => key.split('|')[1] ?? ''
-  const forgetLineMedia = (uid: string) => mediaCache.deleteWhere((k) => cachedLineUid(k) === uid)
+  const loadingMedia = mediaStore.loading
 
   // ── Players ───────────────────────────────────────────────────────────────────────────
   const sessions = usePlayerSessions({
-    cancelRequests: (port, reason) => mediaRequests.cancel(reason, port),
-    forgetMedia: (port) => mediaCache.deleteWhere((k) => cachedLineUid(k).startsWith(`${port}-`)),
+    cancelRequests: (port, reason) => mediaStore.cancel(reason, port),
+    forgetMedia: (port) => mediaStore.forgetPort(port),
     lineRemoved: (line) => {
       clearThumbHover(line.uid)
-      forgetLineMedia(line.uid)
+      mediaStore.forgetLine(line.uid)
     },
     cleared: (port) => {
       if (activePort.value === port) resetPreview()
@@ -376,7 +367,7 @@
   const selectionRangeAnchorUid = computed(() => selection.range.value?.last.uid ?? null)
   const selectionAudioLoading = computed(() => {
     const range = selection.range.value
-    return range ? !!loadingMedia[`audio_range-${range.first.uid}-${range.last.id}`] : false
+    return range ? !!loadingMedia[mediaKey(range.first, 'audio', range.last)] : false
   })
 
   // Escape deselects everything, unless something else uses the key (settings, menus)
@@ -434,11 +425,11 @@
   })
   // Click the screenshot button to request it; hovering shows the preview once loaded.
   const onThumbButtonClick = (msg: SubtitleMessage, e: MouseEvent) => {
-    if (!loadingMedia[mediaRequestKey(msg, 'thumbnail')])
-      void requestMediaFromServer(msg, 'thumbnail').catch((err: Error) => toast.error(err.message))
+    if (!loadingMedia[mediaKey(msg, 'thumbnail')])
+      void loadMedia(msg, 'thumbnail').catch((err: Error) => toast.error(err.message))
     setThumbHover(msg, e)
   }
-  const thumbnailKey = (msg: SubtitleMessage) => mediaRequestKey(msg, 'thumbnail')
+  const thumbnailKey = (msg: SubtitleMessage) => mediaKey(msg, 'thumbnail')
 
   function clearMessages() {
     const port = activePort.value
@@ -635,7 +626,7 @@
       type === 'audio_range' ||
       type === 'media_error'
     ) {
-      mediaRequests.receive(d, port)
+      mediaStore.receive(d, port)
     }
   }
 
@@ -643,7 +634,7 @@
     host,
     ports,
     retryDelay: 1000,
-    onBinary: (frame, port) => void mediaRequests.receiveBinary(frame, port),
+    onBinary: (frame, port) => void mediaStore.receiveBinary(frame, port),
     onMessage: onServerMessage,
     onStatusChange: (status, _port, message) => {
       if (status === 'connected') {
@@ -688,9 +679,8 @@
   )
 
   onBeforeUnmount(() => {
-    mediaRequests.cancel('page closed')
     resetPreview()
-    mediaCache.clear()
+    mediaStore.clear('page closed')
     ws.disconnect()
   })
 
@@ -1029,7 +1019,7 @@
   })
 
   // ── Media for previews and cards ──────────────────────────────────────────────────────
-  const getAudioParams = (media = settings.value.media) => {
+  const audioParamsFor = (media: MediaSettings): AudioParams => {
     return {
       offset_start: media.audioOffsetStart,
       offset_end: media.audioOffsetEnd,
@@ -1058,11 +1048,11 @@
     return time !== undefined && time >= msg.sub_start && time < (end ?? msg).sub_end ? time : null
   }
 
-  const getImageParams = (frame: number | null) => {
+  const imageParamsFor = (capture: boolean): ImageParams => {
     const media = settings.value.media
     return {
       image_config: {
-        mpv: frame === null ? null : media.imageCapture,
+        mpv: capture ? media.imageCapture : null,
         format: media.imageAdvanced ? media.imageAdvancedExtension : media.imageFormat,
         quality: media.imageQuality,
         is_animated: media.imageAnimated,
@@ -1081,7 +1071,7 @@
   ) {
     const sequence = ++previewSequence
     try {
-      const data = await requestMediaFromServer(first, 'audio', last, false, preview)
+      const data = await loadMedia(first, 'audio', last, 'normal', preview)
       if (sequence === previewSequence) playAudio(data)
     } catch (err) {
       if (sequence === previewSequence)
@@ -1147,8 +1137,8 @@
     const end = primaryMsgs.length > 1 ? last : undefined
     // Both encodes must succeed before uploading anything or changing the note.
     const [audio, image] = await Promise.all([
-      audioField ? requestMediaFromServer(first, 'audio', end) : undefined,
-      imageField ? requestMediaFromServer(first, 'thumbnail', end) : undefined,
+      audioField ? loadMedia(first, 'audio', end, 'high') : undefined,
+      imageField ? loadMedia(first, 'thumbnail', end, 'high') : undefined,
     ])
     const filename = (extension: string) =>
       `mpv_subtitleminer_${mediaId}_${crypto.randomUUID()}.${extension}`
@@ -1407,21 +1397,50 @@
     )
   }
 
-  // The in-flight request key for some media: one line, or a range from `msg` to `end`.
-  function mediaRequestKey(msg: SubtitleMessage, type: MediaKind, end?: SubtitleMessage) {
-    const kind = type === 'audio' && end ? 'audio_range' : type
-    const prefix = kind === 'thumbnail' ? 'thumb' : kind
-    const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
-    return `${prefix}-${msg.uid}${end ? `-${end.id}` : ''}${frame === null ? '' : '@' + frame}`
-  }
+  // Settings sent with media requests: one object per settings change, so keys are cheap.
+  const mediaParams = computed(() => ({
+    audio: audioParamsFor(settings.value.media),
+    image: imageParamsFor(false),
+    capture: imageParamsFor(true),
+  }))
 
-  // `lowPriority`: a prefetch. The server runs those one at a time behind everything else,
-  // and the request can be abandoned (see prefetchSelection).
-  async function requestMediaFromServer(
+  function mediaSpec(
     msg: SubtitleMessage,
     type: MediaKind,
     end?: SubtitleMessage,
-    lowPriority = false,
+    preview?: MediaSettings,
+  ): MediaSpec {
+    const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
+    const params = mediaParams.value
+    return {
+      type,
+      line: msg,
+      end,
+      frame,
+      preview: !!preview,
+      params:
+        type === 'audio'
+          ? preview
+            ? audioParamsFor(preview)
+            : params.audio
+          : frame === null
+            ? params.image
+            : params.capture,
+    }
+  }
+
+  // The key for some media: one line, or a range from `msg` to `end`.
+  const mediaKey = (msg: SubtitleMessage, type: MediaKind, end?: SubtitleMessage) =>
+    mediaStore.key(mediaSpec(msg, type, end))
+
+  // `priority`: `low` for a prefetch (the server runs those one at a time behind
+  // everything else, and they can be abandoned; see prefetchSelection), `high` for a card
+  // being sent.
+  async function loadMedia(
+    msg: SubtitleMessage,
+    type: MediaKind,
+    end?: SubtitleMessage,
+    priority: MediaPriority = 'normal',
     preview?: MediaSettings,
   ): Promise<EncodedMedia> {
     const owner = sessions.sessionFor(msg.sourcePort)
@@ -1430,62 +1449,7 @@
       (end && (end.session !== msg.session || end.sourcePort !== msg.sourcePort))
     )
       throw new Error('Subtitle source changed.')
-    const frame = type === 'thumbnail' ? currentFrame(msg, end) : null
-    const params = type === 'thumbnail' ? getImageParams(frame) : getAudioParams(preview)
-    const config = JSON.stringify(params)
-    const cacheKey = `${type}|${msg.uid}|${end?.id ?? ''}|${config}|${frame ?? ''}`
-    const cached = mediaCache.get(cacheKey)
-    if (cached) {
-      if (!end && !preview) msg[type] = cached.media
-      return cached.media
-    }
-    const image = 'image_config' in params
-    const extension =
-      (image ? params.image_config.format : params.audio_config.format)
-        .toLowerCase()
-        .replace(/^\.+/, '')
-        .replace(/_animated$/, '')
-        .replace(/^jpeg$/, 'jpg') || (image ? 'jpg' : 'mp3')
-    if (!/^[a-z0-9]+$/.test(extension)) throw new Error('Invalid media extension')
-    const audioTypes: Record<string, string> = {
-      mp3: 'audio/mpeg',
-      opus: 'audio/ogg; codecs=opus',
-      m4a: 'audio/mp4',
-    }
-    const mime = image
-      ? 'image/' + (extension === 'jpg' ? 'jpeg' : extension)
-      : (audioTypes[extension] ?? 'audio/' + extension)
-    const kind = type === 'audio' && end ? 'audio_range' : type
-    const key = mediaRequestKey(msg, type, end) + (preview ? config : '')
-    const payload: JsonObject = {
-      request: kind,
-      ...(msg.session ? { session_id: msg.session } : {}),
-      ...(kind === 'audio_range' ? { start_id: msg.id } : { id: msg.id }),
-      ...(end ? { end_id: end.id } : {}),
-      ...params,
-    }
-    const raw = await mediaRequests.request(
-      key,
-      msg.sourcePort,
-      payload,
-      (end ?? msg).sub_end - msg.sub_start,
-      'image_config' in params && params.image_config.is_animated,
-      lowPriority,
-    )
-    // Multiple consumers can share a pending request. Only create one preview URL.
-    const existing = mediaCache.get(cacheKey)
-    if (existing) return existing.media
-    const data = raw.slice(0, raw.size, mime)
-    const result: EncodedMedia = { data, extension }
-    // A reply for a line that has left the timeline, or for an old server session (whose
-    // line ids differ), isn't cached or shown.
-    const current = sessions.sessionFor(msg.sourcePort)
-    if (!preview && current.messages.some((m) => m.uid === msg.uid)) {
-      if (!end && image) result.url = URL.createObjectURL(data)
-      mediaCache.set(cacheKey, { data, media: result, line: end ? undefined : { msg, type } })
-      if (!end) msg[type] = result
-    }
-    return result
+    return mediaStore.load(mediaSpec(msg, type, end, preview), priority)
   }
 
   // ── Prefetch: encode the selection's media while paused ──────────────────────────────────
@@ -1511,8 +1475,8 @@
     }
     for (const type of ['audio', 'thumbnail'] as const) {
       if (!wanted[type]) continue
-      prefetchKeys.push(mediaRequestKey(span.first, type, end))
-      void requestMediaFromServer(span.first, type, end, true).catch(() => {})
+      prefetchKeys.push(mediaKey(span.first, type, end))
+      void loadMedia(span.first, type, end, 'low').catch(() => {})
     }
   }
 
@@ -1524,7 +1488,7 @@
 
   // A different selection no longer needs the old one's media.
   watch([selectedMessages, activePort], () => {
-    for (const key of prefetchKeys) mediaRequests.abandon(key)
+    for (const key of prefetchKeys) mediaStore.release(key)
     prefetchKeys = []
     schedulePrefetch()
   })

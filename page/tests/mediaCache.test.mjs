@@ -48,22 +48,49 @@ test('a prefetch is quiet, cancellable, and kept once someone needs it', async (
   const media = useMediaRequests((request) => !!sent.push(request))
   const payload = { request: 'audio', id: 1 }
 
-  const prefetch = media.request('audio-1', 1, payload, 2, false, true)
+  const prefetch = media.request('audio-1', 1, payload, 2, false, 'low')
   assert.equal(sent[0].priority, 'low')
   assert.deepEqual(Object.keys(media.loadingMedia), [])
   media.abandon('audio-1')
   await assert.rejects(prefetch, /no longer needed/)
   assert.deepEqual(sent[1], { request: 'cancel', cancel_id: sent[0].request_id })
 
-  // Pressing Send while a prefetch runs reuses it, shows it loading, and keeps it.
-  const second = media.request('audio-1', 1, payload, 2, false, true)
-  const explicit = media.request('audio-1', 1, payload, 2)
-  assert.equal(explicit, second)
-  assert.equal(sent.length, 3)
+  // Pressing Send while a prefetch runs reuses it, shows it loading, raises it on the
+  // server, and abandoning the prefetch no longer cancels it.
+  const second = media.request('audio-1', 1, payload, 2, false, 'low')
+  const send = media.request('audio-1', 1, payload, 2, false, 'high')
+  assert.equal(send, second)
+  const id = sent[2].request_id
+  assert.deepEqual(sent[3], { request: 'prioritize', prioritize_id: id, priority: 'high' })
   assert.ok(media.loadingMedia['audio-1'])
   media.abandon('audio-1')
-  assert.equal(sent.length, 3)
-  media.receive({ request_id: sent[2].request_id, data: btoa('clip') }, 1)
-  assert.equal(await (await explicit).text(), 'clip')
+  assert.equal(sent.length, 4)
+  media.receive({ request_id: id, data: btoa('clip') }, 1)
+  assert.equal(await (await send).text(), 'clip')
   assert.deepEqual(Object.keys(media.loadingMedia), [])
+})
+
+test('a shared clip is cancelled only when its last prefetch lets go', async () => {
+  const sent = []
+  const media = useMediaRequests((request) => !!sent.push(request))
+  const payload = { request: 'thumbnail', id: 1 }
+  const first = media.request('thumb-1', 1, payload, 2, false, 'low')
+  media.request('thumb-1', 1, payload, 2, false, 'low')
+  media.abandon('thumb-1')
+  assert.equal(sent.length, 1, 'still wanted by the second prefetch')
+  media.abandon('thumb-1')
+  await assert.rejects(first, /no longer needed/)
+  assert.equal(sent[1].request, 'cancel')
+  // A preview isn't something a prefetch can cancel, and raising never lowers.
+  const preview = media.request('thumb-2', 1, payload, 2)
+  media.request('thumb-2', 1, payload, 2, false, 'low')
+  media.abandon('thumb-2')
+  media.request('thumb-2', 1, payload, 2, false, 'high')
+  media.request('thumb-2', 1, payload, 2)
+  assert.deepEqual(
+    sent.slice(2).map((q) => q.request),
+    ['thumbnail', 'prioritize'],
+  )
+  media.cancel('done')
+  await assert.rejects(preview, /done/)
 })

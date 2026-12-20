@@ -1,12 +1,11 @@
 //! Native JPEG capture through the existing mpv IPC connection.
 use crate::{
-    media::{read_media, temp_path},
+    media::{TempFile, read_media},
     mpv_commands::CommandQueue,
 };
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -33,16 +32,9 @@ impl Frame {
     }
 }
 
-struct Screenshot(PathBuf);
-impl Drop for Screenshot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 struct Pending {
-    file: Screenshot,
-    done: oneshot::Sender<Screenshot>,
+    file: TempFile,
+    done: oneshot::Sender<TempFile>,
 }
 
 #[derive(Default)]
@@ -59,7 +51,7 @@ impl Captures {
         binary_id: Option<u64>,
     ) -> Option<Vec<u8>> {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed) + 100;
-        let file = Screenshot(temp_path("mpv-frame", "jpg"));
+        let file = TempFile::new("mpv-frame", "jpg");
         let flags = match mode {
             Mode::Video => "video",
             Mode::Subtitles => "subtitles",
