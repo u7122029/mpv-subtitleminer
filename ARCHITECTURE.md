@@ -14,7 +14,7 @@ flowchart LR
     B <-->|Drafts and media| Q[(IndexedDB)]
 ```
 
-1. The [Lua script](mpv/mpv-subtitleminer.lua) starts a local server for the player. The [server](src/event_loop.rs) observes mpv over IPC, stores up to 5,000 subtitle events and replays up to 200 lines to the page. Playback updates are throttled to 100 ms.
+1. The [Lua script](mpv/mpv-subtitleminer.lua) starts a local server for the player. The [server](src/event_loop/mod.rs) observes mpv over IPC, stores up to 5,000 subtitle events and replays up to 200 lines to the page. Playback updates are throttled to 100 ms.
 2. The [page](page/src/App.vue) can connect to multiple players. It matches translations, tracks selections and builds a draft for a new sentence card or an edit to a word card. The mpv shortcut also routes through the page.
 3. The [media client](page/src/composables/useMediaRequests.ts) matches replies by request ID. The server can [capture a frame in mpv](src/mpv_capture.rs) or [run ffmpeg](src/media.rs). Two media jobs can run at once, with at most one prefetch. A separate semaphore limits outstanding work to 16 requests.
 4. The page checks for duplicates, uploads media and writes through [AnkiConnect](page/src/services/ankiConnect.ts). For edits it rechecks the destination before writing. The [offline queue](page/src/composables/useOfflineQueue.ts) preserves drafts and media across reloads. A lost reply can leave the outcome unknown.
@@ -36,10 +36,10 @@ Start with selection in phase 1. It has observable inputs and outputs and can mo
 
 ### 1. Separate the page by responsibility
 
-- [ ] Move matching and selection pruning into pure functions and a `useSelection` composable. Keep the primary and secondary selections together.
-- [ ] Extract timeline layout, scrubbing, the ruler and subtitle blocks. Keep animation and pointer listeners with the component that disposes them.
-- [ ] Move settings sections and unsaved form state out of `App.vue`. Pass saved settings to consumers through a single interface.
-- [ ] Give each player session ownership of playback, tracks, history and pending requests. Keep cross-player selection policy in the page. Distinguish reconnecting to a session from finding a new server on the same port.
+- [x] Move matching and selection pruning into pure functions and a `useSelection` composable. Keep the primary and secondary selections together. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Extract timeline layout, scrubbing, the ruler and subtitle blocks. Keep animation and pointer listeners with the component that disposes them. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Move settings sections and unsaved form state out of `App.vue`. Pass saved settings to consumers through a single interface. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Give each player session ownership of playback, tracks, history and pending requests. Keep cross-player selection policy in the page. Distinguish reconnecting to a session from finding a new server on the same port. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
 
 **Verify** overlapping lines, translation matching, pruning at the 200-line boundary, switching players and reconnecting during a preview. A late reply from an old session must never populate a new one.
 
@@ -47,10 +47,10 @@ Start with selection in phase 1. It has observable inputs and outputs and can mo
 
 The [mining composable](page/src/composables/useMining.ts) already handles coordination and undo. Draft preparation and commit logic still live in `App.vue`.
 
-- [ ] Capture an immutable snapshot of the selection, destination and settings that affect the write. Replace whole-object JSON comparisons with explicit checks of those fields.
-- [ ] Route page actions, mpv shortcuts and offline replay through the same validation and commit functions. Keep confirmation in the UI. A shortcut or replay that needs confirmation must pause for review.
-- [ ] Introduce a small interface for reading notes, uploading media and writing fields. Use an in-memory implementation in tests.
-- [ ] Distinguish cancellation, destination conflicts, failure before a write and unknown write outcomes. Record undo information and update mined markers after confirmed success.
+- [x] Capture an immutable snapshot of the selection, destination and settings that affect the write. Replace whole-object JSON comparisons with explicit checks of those fields. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Route page actions, mpv shortcuts and offline replay through the same validation and commit functions. Keep confirmation in the UI. A shortcut or replay that needs confirmation must pause for review. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Introduce a small interface for reading notes, uploading media and writing fields. Use an in-memory implementation in tests. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
+- [x] Distinguish cancellation, destination conflicts, failure before a write and unknown write outcomes. Record undo information and update mined markers after confirmed success. ([#36](https://github.com/u7122029/mpv-subtitleminer/pull/36))
 
 **Verify** a destination edit during encoding stops the write, an unrelated appearance change leaves it valid, a newer selection survives completion and a lost reply cannot cause a second automatic write.
 

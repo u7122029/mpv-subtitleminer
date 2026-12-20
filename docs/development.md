@@ -36,7 +36,10 @@ After building the page, run `node page/tests/browser.mjs`. It launches a headle
 | Area | Starting point |
 | --- | --- |
 | Player startup, shortcuts and language selection | [mpv script](../mpv/mpv-subtitleminer.lua) |
-| Subtitle history, playback and requests | [Server event loop](../src/event_loop.rs) |
+| mpv observation and playback | [Player](../src/event_loop/player.rs) |
+| Subtitle history, replay and de-duplication | [History](../src/event_loop/history.rs) |
+| Page connections and requests | [Client](../src/event_loop/client.rs), [message types](../src/event_loop/protocol.rs) and [examples](../protocol/messages.json) |
+| Media queueing and prefetch | [Media dispatch](../src/event_loop/media_dispatch.rs) |
 | Audio and image generation | [ffmpeg requests](../src/media.rs) and [mpv capture](../src/mpv_capture.rs) |
 | Page wiring, selection bar and server messages | [Vue app](../page/src/App.vue) |
 | Timeline layout, ruler and scrubbing | [Timeline](../page/src/components/SubtitleTimeline.vue) and [layout](../page/src/utils/timelineLayout.ts) |
