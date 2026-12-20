@@ -192,6 +192,30 @@ function exercise() {
       )
     )
       throw Error('wrong style')
+    // Styles moved with the timeline and settings components still apply.
+    const css = (el) => getComputedStyle(el)
+    if (
+      css($('.settings-page')).position !== 'fixed' ||
+      css($('.settings-page .btn')).borderRadius !== '6px' ||
+      css(rows()[0]).position !== 'absolute' ||
+      css($('.selection-bar .btn, .topbar .btn')).borderRadius !== '6px'
+    )
+      throw Error('component styles')
+    all('.settings-page button')
+      .find((b) => b.textContent.trim() === 'Save')
+      .click()
+    await until(
+      () => !$('.settings-page') && document.body.innerText.includes('Settings saved'),
+      'save',
+    )
+    const saved = JSON.parse(localStorage.getItem('mpv_subtitle_tool_settings'))
+    if (saved.media.fadeOutMs !== 77) throw Error('saved settings')
+    // The style filter hides lines and "show all" brings them back.
+    const lines = rows().length
+    $('.tl-filter-col.primary .tl-chip').click()
+    await until(() => rows().length === 0, 'filter hides')
+    $('.tl-chip.show-all').click()
+    await until(() => rows().length === lines, 'filter shows')
     finish('passed')
   }
   window.addEventListener('load', () => run().catch((err) => finish(String(err))))

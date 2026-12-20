@@ -29,7 +29,7 @@ node --test page/tests/*.test.mjs
 node anki/test-note-types-core.mjs
 ```
 
-After building the page, run `node page/tests/browser.mjs`. It launches a headless browser in a temporary profile and uses simulated WebSocket and AnkiConnect responses. It covers duplicate warnings, queued media across reloads, replay conflicts, lost replies, preview settings and card styling. Set `CHROME_PATH` to your browser executable if the default Edge path on Windows or `google-chrome` elsewhere is unavailable.
+After building the page, run `node page/tests/browser.mjs`. It launches a headless browser in a temporary profile and uses simulated WebSocket and AnkiConnect responses. It covers duplicate warnings, queued media across reloads, replay conflicts, lost replies, preview settings, card styling, saving settings and the style filter. Set `CHROME_PATH` to your browser executable if the default Edge path on Windows or `google-chrome` elsewhere is unavailable.
 
 ## Find the implementation
 
@@ -38,7 +38,12 @@ After building the page, run `node page/tests/browser.mjs`. It launches a headle
 | Player startup, shortcuts and language selection | [mpv script](../mpv/mpv-subtitleminer.lua) |
 | Subtitle history, playback and requests | [Server event loop](../src/event_loop.rs) |
 | Audio and image generation | [ffmpeg requests](../src/media.rs) and [mpv capture](../src/mpv_capture.rs) |
-| Timeline, settings and field construction | [Vue app](../page/src/App.vue) |
+| Page wiring, selection bar and server messages | [Vue app](../page/src/App.vue) |
+| Timeline layout, ruler and scrubbing | [Timeline](../page/src/components/SubtitleTimeline.vue) and [layout](../page/src/utils/timelineLayout.ts) |
+| Selection and translation matching | [Selection](../page/src/composables/useSelection.ts) and [rules](../page/src/utils/selection.ts) |
+| Players, history and reconnects | [Player sessions](../page/src/composables/usePlayerSessions.ts) |
+| Settings and field mapping | [Settings page](../page/src/components/SettingsPage.vue), [saved settings](../page/src/services/settings.ts) and [field guesses](../page/src/utils/fieldMapping.ts) |
+| Writing cards | [Write path](../page/src/services/mining.ts) and [word-card rules](../page/src/utils/wordCard.ts) |
 | Undo, duplicate markers and offline replay | [Mining](../page/src/composables/useMining.ts), [markers](../page/src/composables/useMined.ts) and [queue](../page/src/composables/useOfflineQueue.ts) |
 | Bundled note templates and CSS | [Note type guide](../anki/README.md#card-style-version) |
 

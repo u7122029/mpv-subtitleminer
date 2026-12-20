@@ -1,0 +1,45 @@
+/* Buttons shared by the page and the settings page. */
+.btn {
+  border: 1px solid #2f3742;
+  background: #232934;
+  color: #e9edf2;
+  padding: 8px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.btn:hover {
+  background: #2e3643;
+}
+
+.btn.ghost {
+  background: transparent;
+}
+
+.btn.primary {
+  background: #2d5a3d;
+  border-color: #3b6f4e;
+}
+
+.btn.primary:hover {
+  background: #38764c;
+}
+
+.btn.inline {
+  padding: 4px 8px;
+  font-size: 0.85em;
+}
+
+.btn.muted {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

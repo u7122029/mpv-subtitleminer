@@ -88,3 +88,12 @@ export interface Settings {
   media: MediaSettings
   display: DisplaySettings
 }
+
+export type SettingsTab = 'connection' | 'word' | 'sentence' | 'display' | 'media'
+
+/** Example subtitle data laid over the mapped fields of the word-card preview. */
+export interface PreviewExample {
+  sentence: string
+  secondary: string
+  imageSrc: string
+}
