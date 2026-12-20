@@ -1,0 +1,169 @@
+{
+  "about": "Example WebSocket messages between the page and the server. The server's tests (src/event_loop/protocol.rs) and the page's (page/tests/protocol.test.mjs) both check these, so a change to either side that breaks the other fails a test. Media replies can also be binary frames: the request_id as 8 big-endian bytes, then the file.",
+  "requests": [
+    {
+      "name": "screenshot of a range, as a binary frame",
+      "valid": true,
+      "message": {
+        "request": "thumbnail",
+        "session_id": "session-1",
+        "id": 7,
+        "end_id": 9,
+        "image_config": { "format": "jpg", "quality": 3, "is_animated": false },
+        "binary": true,
+        "request_id": 12
+      }
+    },
+    {
+      "name": "audio prefetch",
+      "valid": true,
+      "message": {
+        "request": "audio",
+        "session_id": "session-1",
+        "id": 7,
+        "audio_config": { "format": "mp3" },
+        "binary": true,
+        "request_id": 13,
+        "priority": "low"
+      }
+    },
+    {
+      "name": "audio for a range with padding",
+      "valid": true,
+      "message": {
+        "request": "audio_range",
+        "start_id": 7,
+        "end_id": 9,
+        "offset_start": -0.25,
+        "offset_end": 0.5,
+        "binary": true,
+        "request_id": 14
+      }
+    },
+    {
+      "name": "cancel a prefetch",
+      "valid": true,
+      "message": { "request": "cancel", "cancel_id": 13 }
+    },
+    {
+      "name": "history after a reconnect",
+      "valid": true,
+      "message": { "request": "history", "after_id": 41, "session_id": "session-1" }
+    },
+    {
+      "name": "drag seek",
+      "valid": true,
+      "message": { "request": "seek", "time": 83.2, "exact": false }
+    },
+    { "name": "toggle pause", "valid": true, "message": { "request": "toggle_pause" } },
+    { "name": "clear", "valid": true, "message": { "request": "clear" } },
+    {
+      "name": "mining page",
+      "valid": true,
+      "message": { "request": "mining_page", "active": true }
+    },
+    {
+      "name": "mining result",
+      "valid": true,
+      "message": {
+        "request": "mining_result",
+        "token": "token-1",
+        "message": "Added card",
+        "session_id": "session-1"
+      }
+    },
+    { "name": "focus Anki", "valid": true, "message": { "request": "focus_anki" } },
+    {
+      "name": "update",
+      "valid": true,
+      "message": { "request": "update", "version": "1.2.3" }
+    },
+    {
+      "name": "unknown request",
+      "valid": false,
+      "message": { "request": "transcode", "id": 7, "request_id": 15 }
+    },
+    {
+      "name": "media request without its line id",
+      "valid": false,
+      "message": { "request": "thumbnail", "end_id": 9, "request_id": 16 }
+    },
+    {
+      "name": "line id that isn't a number",
+      "valid": false,
+      "message": { "request": "audio", "id": "7", "request_id": 17 }
+    },
+    {
+      "name": "no request field",
+      "valid": false,
+      "message": { "id": 7, "request_id": 18 }
+    }
+  ],
+  "server": {
+    "server_info": {
+      "type": "server_info",
+      "session_id": "session-1",
+      "version": "0.0.0",
+      "ffmpeg": { "found": true, "version": "7.1" },
+      "can_update": true
+    },
+    "subtitle": {
+      "type": "subtitle",
+      "id": 7,
+      "subtitle": "こんにちは",
+      "sub_start": 7.0,
+      "sub_end": 8.0,
+      "track": "primary",
+      "style": "Default",
+      "name": "Alice"
+    },
+    "history": {
+      "type": "history",
+      "rows": [
+        {
+          "type": "subtitle",
+          "id": 7,
+          "subtitle": "こんにちは",
+          "sub_start": 7.0,
+          "sub_end": 8.0,
+          "track": "primary",
+          "style": "Default",
+          "name": "Alice"
+        }
+      ],
+      "truncated": true
+    },
+    "media_changed": { "type": "media_changed", "path": "C:/Videos/film.mkv" },
+    "tracks": {
+      "type": "tracks",
+      "primary": {
+        "id": 3,
+        "title": "Full",
+        "lang": "ja",
+        "codec": "ass",
+        "external": true,
+        "file": "C:/Videos/film.ja.ass"
+      },
+      "secondary": null
+    },
+    "playback": { "type": "playback", "time": 12.5, "paused": false, "speed": 1.0 },
+    "lagged": { "type": "lagged", "count": 3, "truncated": false },
+    "mine": { "type": "mine", "ids": [7], "token": "token-1", "started_ms": 1700000000000 },
+    "media_error": {
+      "type": "media_error",
+      "request_id": 12,
+      "error": "subtitle unavailable or invalid range"
+    },
+    "command_error": {
+      "type": "command_error",
+      "request": "seek",
+      "error": "mpv isn't accepting commands"
+    },
+    "update_status": {
+      "type": "update_status",
+      "state": "error",
+      "version": "1.2.3",
+      "message": "not a release version"
+    }
+  }
+}
