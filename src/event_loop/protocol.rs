@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::history::Subtitle;
 use super::player::{Playback, Tracks};
+use super::scheduler::Priority;
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -59,6 +60,12 @@ pub(super) enum ProtocolRequest {
     Cancel {
         cancel_id: u64,
     },
+    /// Raise a queued media request's priority (by its request_id), e.g. when a send needs
+    /// a clip that was requested as a prefetch. Priorities never drop.
+    Prioritize {
+        prioritize_id: u64,
+        priority: Priority,
+    },
     /// After the page opens a card in Anki's browser: bring Anki's windows to the front,
     /// which the page can't do itself.
     FocusAnki,
@@ -83,6 +90,7 @@ impl ProtocolRequest {
             Self::Seek { .. } => "seek",
             Self::TogglePause => "toggle_pause",
             Self::Cancel { .. } => "cancel",
+            Self::Prioritize { .. } => "prioritize",
             Self::FocusAnki => "focus_anki",
             Self::Update { .. } => "update",
         }
@@ -98,8 +106,9 @@ pub(super) struct Envelope {
     pub session_id: Option<Value>,
     /// Media as a binary frame rather than base64 in JSON.
     pub binary: bool,
-    /// A prefetch: runs behind everything else and can be cancelled.
-    pub low_priority: bool,
+    /// `"priority"` for media: `"high"` for a card being sent, `"low"` for a prefetch, or
+    /// absent for a preview. See `scheduler`.
+    pub priority: Priority,
 }
 
 /// Splits a request into its envelope and body. `Err` holds the envelope of a request
@@ -110,7 +119,7 @@ pub(super) fn parse_request(text: &str) -> Result<(Envelope, ProtocolRequest), O
         request_id: payload["request_id"].clone(),
         session_id: payload.get("session_id").cloned(),
         binary: payload["binary"] == true,
-        low_priority: payload.get("priority").and_then(|p| p.as_str()) == Some("low"),
+        priority: Priority::deserialize(&payload["priority"]).unwrap_or_default(),
     };
     match serde_json::from_value::<ProtocolRequest>(payload) {
         Ok(request) => Ok((envelope, request)),

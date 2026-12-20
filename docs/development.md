@@ -31,6 +31,8 @@ node anki/test-note-types-core.mjs
 
 After building the page, run `node page/tests/browser.mjs`. It launches a headless browser in a temporary profile and uses simulated WebSocket and AnkiConnect responses. It covers duplicate warnings, queued media across reloads, replay conflicts, lost replies, preview settings, card styling, saving settings and the style filter. Set `CHROME_PATH` to your browser executable if the default Edge path on Windows or `google-chrome` elsewhere is unavailable.
 
+`node page/tests/measure.mjs` reports scrolling frame times at the full timeline window, time from clicking a screenshot button to its preview, and heap and live object URLs after repeated selection changes. It's for comparing a change against `master` by hand, not a pass/fail test.
+
 ## Find the implementation
 
 | Area | Starting point |
@@ -39,7 +41,8 @@ After building the page, run `node page/tests/browser.mjs`. It launches a headle
 | mpv observation and playback | [Player](../src/event_loop/player.rs) |
 | Subtitle history, replay and de-duplication | [History](../src/event_loop/history.rs) |
 | Page connections and requests | [Client](../src/event_loop/client.rs), [message types](../src/event_loop/protocol.rs) and [examples](../protocol/messages.json) |
-| Media queueing and prefetch | [Media dispatch](../src/event_loop/media_dispatch.rs) |
+| Media queueing and priorities | [Media dispatch](../src/event_loop/media_dispatch.rs) and [scheduler](../src/event_loop/scheduler.rs) |
+| Page media cache, object URLs and prefetch sharing | [Media store](../page/src/composables/useMediaStore.ts) and [requests](../page/src/composables/useMediaRequests.ts) |
 | Audio and image generation | [ffmpeg requests](../src/media.rs) and [mpv capture](../src/mpv_capture.rs) |
 | Page wiring, selection bar and server messages | [Vue app](../page/src/App.vue) |
 | Timeline layout, ruler and scrubbing | [Timeline](../page/src/components/SubtitleTimeline.vue) and [layout](../page/src/utils/timelineLayout.ts) |

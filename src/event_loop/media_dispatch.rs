@@ -1,5 +1,5 @@
-// Media requests (thumbnails and audio clips): admission, prefetch priority, native mpv
-// frame captures, ffmpeg encoding and the reply frame.
+// Media requests (thumbnails and audio clips): admission, scheduling, native mpv frame
+// captures, ffmpeg encoding and the reply frame.
 
 use base64::Engine;
 use log::debug;
@@ -12,30 +12,36 @@ use tokio_tungstenite::tungstenite::Message;
 use super::SharedState;
 use super::history::Subtitle;
 use super::protocol::ProtocolRequest;
-use crate::media::FfmpegRequest;
+use super::scheduler::{Priority, Scheduler, SharedPriority};
+use crate::media::MediaPlan;
 use crate::mpv_capture::{Captures, Frame};
 
 /// Media requests a page may have queued or running at once.
 pub(super) const CLIENT_PENDING_LIMIT: usize = 16;
+/// Media requests queued or running across all pages.
+const SERVER_PENDING_LIMIT: usize = 16;
+/// ffmpeg runs (or mpv captures) at once.
+const SLOTS: usize = 2;
+/// Prefetches running at once; the rest of the slots stay free for work someone is
+/// waiting on.
+const PREFETCH_SLOTS: usize = 1;
 
 pub(super) struct MediaDispatch {
-    /// ffmpeg runs (or mpv captures) at once.
-    slots: Semaphore,
-    /// Prefetches (`"priority": "low"`) take this before a media slot, so at most one
-    /// runs at a time and a slot is always left for requests someone is waiting on.
-    pub(super) prefetch_slots: Semaphore,
-    /// Media requests queued or running across all pages.
+    pub(super) scheduler: Scheduler,
     queue: Arc<Semaphore>,
     pub(super) captures: Captures,
+    /// The encoder to run instead of the configured ffmpeg (tests use a missing one).
+    program: Option<String>,
 }
 
 impl MediaDispatch {
-    pub(super) fn new() -> Self {
+    /// `program` overrides the configured ffmpeg.
+    pub(super) fn new(program: Option<String>) -> Self {
         Self {
-            slots: Semaphore::new(2),
-            prefetch_slots: Semaphore::new(1),
-            queue: Arc::new(Semaphore::new(16)),
+            scheduler: Scheduler::new(SLOTS, PREFETCH_SLOTS),
+            queue: Arc::new(Semaphore::new(SERVER_PENDING_LIMIT)),
             captures: Captures::default(),
+            program,
         }
     }
 
@@ -44,9 +50,11 @@ impl MediaDispatch {
         self.queue.clone().try_acquire_owned().ok()
     }
 
-    #[cfg(test)]
-    pub(super) fn slots(&self) -> &Semaphore {
-        &self.slots
+    fn program(&self) -> &str {
+        match &self.program {
+            Some(program) => program,
+            None => crate::media::ffmpeg(),
+        }
     }
 
     #[cfg(test)]
@@ -89,30 +97,29 @@ async fn current_frame(state: &SharedState, frame: &Frame) -> bool {
     history.contains_key(&frame.id) && frame.contains(state.player.playback.borrow().time)
 }
 
+/// Plans the request, waits for a slot at its (possibly raised) priority, then captures
+/// the frame from mpv if it's on screen or runs ffmpeg.
 pub(super) async fn media_reply(
     request: ProtocolRequest,
     state: &SharedState,
-    low_priority: bool,
+    priority: SharedPriority,
     binary_id: Option<u64>,
 ) -> MediaResult {
-    let (reply, job) = {
+    let (reply, plan) = {
         let history = state.history.read().await;
         prepare_media(request, &history)?
     };
     let media = &state.media;
-    let _prefetch = if low_priority {
-        match timeout(Duration::from_secs(60), media.prefetch_slots.acquire()).await {
-            Ok(Ok(permit)) => Some(permit),
-            _ => return Err("prefetch queue timed out"),
-        }
+    // A prefetch may wait behind everything else; it isn't holding anyone up.
+    let wait = if priority.get() == Priority::Low {
+        Duration::from_secs(90)
     } else {
-        None
+        Duration::from_secs(30)
     };
-    let _slot = timeout(Duration::from_secs(30), media.slots.acquire())
+    let _slot = timeout(wait, media.scheduler.acquire(&priority))
         .await
-        .map_err(|_| "media queue timed out")?
-        .map_err(|_| "media queue closed")?;
-    if let Some(frame) = &job.frame
+        .map_err(|_| "media queue timed out")?;
+    if let Some(frame) = plan.capture()
         && current_frame(state, frame).await
         && let Some(bytes) = media
             .captures
@@ -123,15 +130,15 @@ pub(super) async fn media_reply(
         debug!("Captured current frame from mpv");
         return Ok((reply, bytes));
     }
-    Ok((reply, job.execute(binary_id).await?))
+    Ok((reply, plan.execute(media.program(), binary_id).await?))
 }
 
-/// Looks up the lines a media request names and plans the ffmpeg job, with the JSON
-/// reply fields that identify it.
+/// Looks up the lines a media request names and plans the job, with the JSON reply fields
+/// that identify it. Touches neither the disk nor the player.
 pub(super) fn prepare_media(
     request: ProtocolRequest,
     history: &BTreeMap<u64, Subtitle>,
-) -> Result<(serde_json::Value, FfmpegRequest), &'static str> {
+) -> Result<(serde_json::Value, MediaPlan), &'static str> {
     let invalid = "subtitle unavailable or invalid range";
     let span = |id, end_id| {
         let mut start = history.get(&id).ok_or(invalid)?.clone();
@@ -151,7 +158,7 @@ pub(super) fn prepare_media(
             let sub = span(id, end_id.unwrap_or(id))?;
             (
                 serde_json::json!({"type":"thumbnail","id":id,"end_id":end_id}),
-                FfmpegRequest::thumbnail(&sub, image_config)?,
+                MediaPlan::thumbnail(&sub, image_config)?,
             )
         }
         ProtocolRequest::Audio {
@@ -161,7 +168,7 @@ pub(super) fn prepare_media(
             audio_config,
         } => (
             serde_json::json!({"type":"audio","id":id}),
-            FfmpegRequest::audio(
+            MediaPlan::audio(
                 history.get(&id).ok_or(invalid)?,
                 offset_start,
                 offset_end,
@@ -178,7 +185,7 @@ pub(super) fn prepare_media(
             let sub = span(start_id, end_id)?;
             (
                 serde_json::json!({"type":"audio_range","start_id":start_id,"end_id":end_id}),
-                FfmpegRequest::audio(&sub, offset_start, offset_end, audio_config)?,
+                MediaPlan::audio(&sub, offset_start, offset_end, audio_config)?,
             )
         }
         _ => return Err(invalid),
@@ -215,27 +222,6 @@ mod tests {
         let commands = Arc::new(CommandQueue::new());
         let state = test_state(commands.clone());
         let history = BTreeMap::from([(1, line(1)), (3, line(3))]);
-        let request = |config: &str| {
-            serde_json::from_value::<ProtocolRequest>(serde_json::json!({
-                "request":"thumbnail","id":1,"end_id":3,
-                "image_config":serde_json::from_str::<serde_json::Value>(config).unwrap(),
-            }))
-            .unwrap()
-        };
-        for config in [
-            r#"{}"#,
-            r#"{"mpv":"video","is_animated":true}"#,
-            r#"{"mpv":"video","format":"webp"}"#,
-            r#"{"mpv":"video","advanced_args":"-q:v 3"}"#,
-        ] {
-            assert!(
-                prepare_media(request(config), &history)
-                    .unwrap()
-                    .1
-                    .frame
-                    .is_none()
-            );
-        }
         for sub in history.into_values() {
             state.history.insert_for_test(sub).await;
         }
@@ -285,46 +271,107 @@ mod tests {
         }
     }
 
+    /// The JSON replies of finished jobs, in the order they finished.
+    async fn finished(jobs: &mut ClientJobs, count: usize) -> Vec<serde_json::Value> {
+        let mut replies = Vec::new();
+        while replies.len() < count {
+            let reply = timeout(Duration::from_secs(2), jobs.set.join_next())
+                .await
+                .expect("a job to finish")
+                .unwrap();
+            if let Ok(Message::Text(text)) = reply {
+                replies.push(serde_json::from_str(&text).unwrap());
+            }
+        }
+        replies
+    }
+
+    async fn send(state: &Arc<SharedState>, jobs: &mut ClientJobs, request: &str) {
+        assert!(
+            handle_request(request, 1, true, state, jobs, &mut 0)
+                .await
+                .is_none()
+        );
+    }
+
     #[tokio::test]
-    async fn prefetches_run_one_at_a_time_and_can_be_cancelled() {
+    async fn sends_overtake_previews_and_cancelled_prefetches_never_run() {
         let state = test_state(Arc::new(CommandQueue::new()));
         state.history.insert_for_test(line(1)).await;
         // Keep every job waiting, as if ffmpeg were busy.
-        let _busy = state.media.slots().acquire_many(2).await.unwrap();
+        let busy = SharedPriority::new(Priority::Normal);
+        let first = state.media.scheduler.acquire(&busy).await;
+        let second = state.media.scheduler.acquire(&busy).await;
         let mut jobs = ClientJobs::default();
         for id in [1, 2] {
             let prefetch =
                 format!(r#"{{"request":"audio","id":1,"request_id":{id},"priority":"low"}}"#);
-            assert!(
-                handle_request(&prefetch, 1, true, &state, &mut jobs, &mut 0)
-                    .await
-                    .is_none()
-            );
+            send(&state, &mut jobs, &prefetch).await;
         }
-        let explicit = r#"{"request":"audio","id":1,"request_id":3}"#;
-        assert!(
-            handle_request(explicit, 1, true, &state, &mut jobs, &mut 0)
-                .await
-                .is_none()
-        );
+        send(
+            &state,
+            &mut jobs,
+            r#"{"request":"audio","id":1,"request_id":3}"#,
+        )
+        .await;
+        // A send needs prefetch 2's clip, and prefetch 1 is no longer wanted.
+        send(
+            &state,
+            &mut jobs,
+            r#"{"request":"prioritize","prioritize_id":2,"priority":"high"}"#,
+        )
+        .await;
+        send(&state, &mut jobs, r#"{"request":"cancel","cancel_id":1}"#).await;
         tokio::task::yield_now().await;
-        // One prefetch holds the prefetch slot; the other waits for it.
-        assert_eq!(state.media.prefetch_slots.available_permits(), 0);
+        assert_eq!(state.media.scheduler.counts(), (0, 0, 2));
 
-        for id in [1, 2] {
-            let cancel = format!(r#"{{"request":"cancel","cancel_id":{id}}}"#);
-            assert!(
-                handle_request(&cancel, 1, true, &state, &mut jobs, &mut 0)
-                    .await
-                    .is_none()
-            );
-        }
-        for _ in 0..2 {
-            let cancelled = jobs.set.join_next().await.unwrap().unwrap_err();
-            assert!(cancelled.is_cancelled());
-        }
-        assert_eq!(state.media.prefetch_slots.available_permits(), 1);
-        // The explicit request is untouched.
-        assert_eq!(jobs.set.len(), 1);
+        drop(first);
+        let replies = finished(&mut jobs, 1).await;
+        assert_eq!(
+            replies[0]["request_id"], 2,
+            "the raised prefetch runs first"
+        );
+        // No player and no ffmpeg in tests: the job got as far as running the encoder.
+        assert_eq!(replies[0]["error"], "could not run ffmpeg");
+        drop(second);
+        let replies = finished(&mut jobs, 1).await;
+        assert_eq!(replies[0]["request_id"], 3);
+        assert!(jobs.set.is_empty(), "the cancelled prefetch never ran");
+        assert_eq!(state.media.scheduler.counts(), (2, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn off_screen_or_failed_captures_fall_back_to_ffmpeg() {
+        let commands = Arc::new(CommandQueue::new());
+        let state = test_state(commands.clone());
+        state.history.insert_for_test(line(1)).await;
+        let mut jobs = ClientJobs::default();
+        let capture = |id: u64| {
+            format!(
+                r#"{{"request":"thumbnail","id":1,"request_id":{id},"image_config":{{"mpv":"video"}}}}"#
+            )
+        };
+        // The playhead is past the line: mpv isn't asked at all.
+        state.player.playback.send_modify(|p| p.time = Some(9.0));
+        send(&state, &mut jobs, &capture(1)).await;
+        let replies = finished(&mut jobs, 1).await;
+        assert_eq!(replies[0]["error"], "could not run ffmpeg");
+        assert!(commands.drain().is_empty());
+
+        // On screen, but mpv's screenshot fails.
+        state.player.playback.send_modify(|p| p.time = Some(1.5));
+        send(&state, &mut jobs, &capture(2)).await;
+        let line = timeout(Duration::from_secs(2), commands.next())
+            .await
+            .unwrap();
+        let ipc: serde_json::Value = serde_json::from_str(&line).unwrap();
+        state
+            .media
+            .captures
+            .complete(ipc["request_id"].as_u64().unwrap(), false)
+            .await;
+        let replies = finished(&mut jobs, 1).await;
+        assert_eq!(replies[0]["request_id"], 2);
+        assert_eq!(replies[0]["error"], "could not run ffmpeg");
     }
 }

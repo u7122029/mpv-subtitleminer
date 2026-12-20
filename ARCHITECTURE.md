@@ -16,7 +16,7 @@ flowchart LR
 
 1. The [Lua script](mpv/mpv-subtitleminer.lua) starts a local server for the player. The [server](src/event_loop/mod.rs) observes mpv over IPC, stores up to 5,000 subtitle events and replays up to 200 lines to the page. Playback updates are throttled to 100 ms.
 2. The [page](page/src/App.vue) can connect to multiple players. It matches translations, tracks selections and builds a draft for a new sentence card or an edit to a word card. The mpv shortcut also routes through the page.
-3. The [media client](page/src/composables/useMediaRequests.ts) matches replies by request ID. The server can [capture a frame in mpv](src/mpv_capture.rs) or [run ffmpeg](src/media.rs). Two media jobs can run at once, with at most one prefetch. A separate semaphore limits outstanding work to 16 requests.
+3. The [media store](page/src/composables/useMediaStore.ts) requests screenshots and audio, shares one request among everyone who wants the same clip, and owns the cached blobs and their object URLs. The server [plans each job](src/media.rs) without side effects, then [captures the frame in mpv](src/mpv_capture.rs) or runs ffmpeg. Its [scheduler](src/event_loop/scheduler.rs) runs two jobs at once, sends first, then previews, then at most one prefetch, and raises a prefetch when a send needs it. Outstanding work is limited to 16 requests.
 4. The page checks for duplicates, uploads media and writes through [AnkiConnect](page/src/services/ankiConnect.ts). For edits it rechecks the destination before writing. The [offline queue](page/src/composables/useOfflineQueue.ts) preserves drafts and media across reloads. A lost reply can leave the outcome unknown.
 
 ## Design decisions

@@ -41,6 +41,29 @@
       }
     },
     {
+      "name": "media for a card being sent",
+      "valid": true,
+      "message": {
+        "request": "thumbnail",
+        "session_id": "session-1",
+        "id": 7,
+        "image_config": { "format": "jpg", "quality": 3, "is_animated": false, "mpv": "video" },
+        "binary": true,
+        "request_id": 19,
+        "priority": "high"
+      }
+    },
+    {
+      "name": "raise a prefetch a send now needs",
+      "valid": true,
+      "message": { "request": "prioritize", "prioritize_id": 13, "priority": "high" }
+    },
+    {
+      "name": "unknown priority",
+      "valid": false,
+      "message": { "request": "prioritize", "prioritize_id": 13, "priority": "urgent", "request_id": 20 }
+    },
+    {
       "name": "cancel a prefetch",
       "valid": true,
       "message": { "request": "cancel", "cancel_id": 13 }

@@ -6,7 +6,8 @@
 //   player         mpv's IPC: playing file, tracks, playback, new lines
 //   protocol       requests from the page and messages to it
 //   client         one page's connection and its requests
-//   media_dispatch thumbnails and audio: admission, priority, encoding
+//   media_dispatch thumbnails and audio: admission, capture or ffmpeg, replies
+//   scheduler      which media job gets an encoding slot next
 //   mining         mpv's mining hotkey, routed to the page that mines
 //   updates        installing a release from the page
 
@@ -17,6 +18,7 @@ mod media_dispatch;
 mod mining;
 mod player;
 mod protocol;
+mod scheduler;
 mod updates;
 
 use log::{debug, error, info};
@@ -26,6 +28,8 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 pub use history::Subtitle;
+#[cfg(test)]
+pub use history::SubtitleTrack;
 
 use crate::mpv_commands::CommandQueue;
 use crate::mpv_stream::MpvStream;
@@ -63,12 +67,12 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn new(mpv_commands: Arc<CommandQueue>, info: ServerInfo) -> Arc<Self> {
+    fn new(mpv_commands: Arc<CommandQueue>, info: ServerInfo, media: MediaDispatch) -> Arc<Self> {
         Arc::new(Self {
             session_id: uuid::Uuid::new_v4().to_string(),
             history: History::new(),
             player: PlayerState::new(),
-            media: MediaDispatch::new(),
+            media,
             mining: Mining::new(),
             updates: Updates::new(),
             mpv_commands,
@@ -86,6 +90,8 @@ fn test_state(commands: Arc<CommandQueue>) -> Arc<SharedState> {
             ffmpeg_version: None,
             install_dir: None,
         },
+        // Tests never start a player or an encoder.
+        MediaDispatch::new(Some("definitely-not-ffmpeg-subtitleminer".into())),
     )
 }
 
@@ -119,7 +125,7 @@ pub async fn run_server(
 
     let mpv_commands = Arc::new(CommandQueue::new());
     info!("Serving the page from {}", info.page_path.display());
-    let state = SharedState::new(mpv_commands.clone(), info);
+    let state = SharedState::new(mpv_commands.clone(), info, MediaDispatch::new(None));
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
 
     let mpv_state = state.clone();

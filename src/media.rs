@@ -54,7 +54,7 @@ pub async fn probe_ffmpeg_version() -> Option<String> {
     )
 }
 
-fn ffmpeg() -> &'static str {
+pub(crate) fn ffmpeg() -> &'static str {
     FFMPEG_PATH.get().map(|s| s.as_str()).unwrap_or("ffmpeg")
 }
 
@@ -350,20 +350,39 @@ impl AudioConfig {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct FfmpegRequest {
-    pub frame: Option<Frame>,
-    output_path: PathBuf,
-    args: Vec<String>,
+/// A temporary output file, removed when dropped: after it's read, or when the job that
+/// would write it is abandoned.
+pub(crate) struct TempFile(pub(crate) PathBuf);
+
+impl TempFile {
+    pub(crate) fn new(prefix: &str, ext: &str) -> Self {
+        Self(temp_path(prefix, ext))
+    }
 }
 
-impl FfmpegRequest {
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// What a media request will produce, worked out without touching the disk or a player:
+/// the ffmpeg arguments (all but the output file), the output's extension, and the frame
+/// mpv could capture instead (see `capture`).
+#[derive(Debug, Clone)]
+pub struct MediaPlan {
+    args: Vec<String>,
+    extension: String,
+    prefix: &'static str,
+    frame: Option<Frame>,
+}
+
+impl MediaPlan {
     pub fn thumbnail(sub: &Subtitle, config: Option<ImageConfig>) -> Result<Self, &'static str> {
         let config = config.unwrap_or_default();
         let is_animated = config.is_animated;
 
         let ext = config.get_extension();
-        let output = temp_path("thumb", ext);
         let mid_time = (sub.sub_start + sub.sub_end) / 2.0;
 
         debug!(
@@ -382,7 +401,6 @@ impl FfmpegRequest {
 
         config.apply_to_args(&mut args, sub)?;
 
-        args.extend(["-y".into(), output.display().to_string()]);
         let frame = config
             .mpv
             .filter(|_| !is_animated && ext == "jpg" && config.advanced_args.is_none())
@@ -393,9 +411,10 @@ impl FfmpegRequest {
                 mode,
             });
         Ok(Self {
-            frame,
             args,
-            output_path: output,
+            extension: ext.to_string(),
+            prefix: "thumb",
+            frame,
         })
     }
 
@@ -427,7 +446,6 @@ impl FfmpegRequest {
     ) -> Result<Self, &'static str> {
         let config = config.unwrap_or_default();
         let ext = config.get_extension();
-        let output = temp_path("audio", ext);
         let start_offset = offset_start.unwrap_or(DEFAULT_AUDIO_OFFSET);
         let end_offset = offset_end.unwrap_or(DEFAULT_AUDIO_OFFSET);
         let start = (sub_start - start_offset).max(0.0);
@@ -458,31 +476,46 @@ impl FfmpegRequest {
 
         config.apply_to_args(&mut args, duration)?;
 
-        args.extend(["-y".into(), output.display().to_string()]);
-
         Ok(Self {
             args,
+            extension: ext.to_string(),
+            prefix: "audio",
             frame: None,
-            output_path: output,
         })
     }
 
-    pub async fn execute(self, binary_id: Option<u64>) -> Result<Vec<u8>, &'static str> {
-        self.run(ffmpeg(), Duration::from_secs(180), binary_id)
+    /// The frame mpv can capture instead of running ffmpeg, if the page asked for that and
+    /// the output is a plain still JPEG (which is what mpv's screenshots are). The caller
+    /// still checks the frame is on screen, and falls back to `execute` if capturing fails.
+    pub fn capture(&self) -> Option<&Frame> {
+        self.frame.as_ref()
+    }
+
+    /// Runs ffmpeg (`program`), returning the file, prefixed with `binary_id` if given.
+    pub async fn execute(
+        &self,
+        program: &str,
+        binary_id: Option<u64>,
+    ) -> Result<Vec<u8>, &'static str> {
+        let output = TempFile::new(self.prefix, &self.extension);
+        self.run(program, Duration::from_secs(180), &output, binary_id)
             .await
     }
 
     async fn run(
-        self,
+        &self,
         program: &str,
         limit: Duration,
+        output: &TempFile,
         binary_id: Option<u64>,
     ) -> Result<Vec<u8>, &'static str> {
-        info!("[media] Running: {} {}", program, self.args.join(" "));
-        let output = tokio::time::timeout(
+        let mut args = self.args.clone();
+        args.extend(["-y".into(), output.0.display().to_string()]);
+        info!("[media] Running: {} {}", program, args.join(" "));
+        let result = tokio::time::timeout(
             limit,
             Command::new(program)
-                .args(&self.args)
+                .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -495,23 +528,16 @@ impl FfmpegRequest {
             warn!("[media] ffmpeg failed to start: {}", e);
             "could not run ffmpeg"
         })?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        if !result.status.success() {
+            let stderr = String::from_utf8_lossy(&result.stderr);
             warn!(
                 "[media] ffmpeg failed ({}): {}",
-                output.status,
+                result.status,
                 stderr.lines().last().unwrap_or("")
             );
             return Err("ffmpeg failed to encode the clip");
         }
-        read_media(&self.output_path, binary_id).await
-    }
-}
-
-// Also clean up when a client disconnects and its pending jobs are aborted.
-impl Drop for FfmpegRequest {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.output_path);
+        read_media(&output.0, binary_id).await
     }
 }
 
@@ -542,10 +568,10 @@ mod tests {
             fade_out_ms: 200,
             ..Default::default()
         };
-        let request =
-            FfmpegRequest::audio_range(0.05, 0.2, "file", 1, Some(0.25), Some(0.1), Some(config))
+        let plan =
+            MediaPlan::audio_range(0.05, 0.2, "file", 1, Some(0.25), Some(0.1), Some(config))
                 .unwrap();
-        let filters = request
+        let filters = plan
             .args
             .iter()
             .find(|arg| arg.contains("loudnorm"))
@@ -565,14 +591,54 @@ mod tests {
     #[test]
     fn audio_padding_is_clamped_at_zero() {
         let clip = |start, end, left, right| {
-            FfmpegRequest::audio_range(start, end, "file", 1, Some(left), Some(right), None)
+            MediaPlan::audio_range(start, end, "file", 1, Some(left), Some(right), None)
         };
-        let job = clip(0.1, 2.0, 0.5, 0.25).unwrap();
-        assert_eq!(job.args[1], "0.000");
-        assert_eq!(job.args[5], "2.250");
+        let plan = clip(0.1, 2.0, 0.5, 0.25).unwrap();
+        assert_eq!(plan.args[1], "0.000");
+        assert_eq!(plan.args[5], "2.250");
         assert_eq!(clip(0.0, 2.0, -0.25, -0.5).unwrap().args[5], "1.250");
         assert!(clip(0.0, 1.0, -1.0, 0.0).is_err());
         assert!(clip(0.0, 601.0, 0.0, 0.0).is_err());
+    }
+
+    #[test]
+    fn audio_picks_the_selected_track_and_never_captures() {
+        let plan = MediaPlan::audio_range(1.0, 2.0, "film.mkv", 3, None, None, None).unwrap();
+        assert_eq!(plan.args[7], "0:a:2");
+        assert_eq!(plan.extension, "mp3");
+        assert!(plan.capture().is_none());
+    }
+
+    #[test]
+    fn only_plain_still_jpegs_can_be_captured_by_mpv() {
+        let sub = Subtitle {
+            id: 4,
+            text: String::new(),
+            sub_start: 10.0,
+            sub_end: 12.0,
+            media_path: "film.mkv".into(),
+            aid: 1,
+            track: crate::event_loop::SubtitleTrack::Primary,
+            style: String::new(),
+            name: String::new(),
+        };
+        let plan = |config: &str| {
+            MediaPlan::thumbnail(&sub, Some(serde_json::from_str(config).unwrap())).unwrap()
+        };
+        let still = plan(r#"{"mpv":"video"}"#);
+        let frame = still.capture().unwrap();
+        assert_eq!((frame.id, frame.start, frame.end), (4, 10.0, 12.0));
+        // ffmpeg's fallback seeks to the middle of the line.
+        assert_eq!(still.args[1], "11.000");
+        for config in [
+            r#"{}"#,
+            r#"{"mpv":"video","is_animated":true}"#,
+            r#"{"mpv":"video","format":"webp"}"#,
+            r#"{"mpv":"video","advanced_args":"-q:v 3"}"#,
+        ] {
+            assert!(plan(config).capture().is_none(), "{config}");
+        }
+        assert_eq!(plan(r#"{"is_animated":true}"#).args[1], "10.000");
     }
 
     #[test]
@@ -583,22 +649,42 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_encoder_removes_partial_file() {
-        let path = temp_path("partial", "mp3");
+        let output = TempFile::new("partial", "mp3");
+        let path = output.0.clone();
         fs::write(&path, b"partial").unwrap();
-        let job = FfmpegRequest {
-            output_path: path.clone(),
-            frame: None,
+        let plan = MediaPlan {
             args: vec![
                 "--ignored".into(),
                 "--exact".into(),
                 "media::tests::slow_encoder".into(),
+                // The output arguments follow; make the test harness take them as filters.
+                "--".into(),
             ],
+            extension: "mp3".into(),
+            prefix: "partial",
+            frame: None,
         };
         let program = env::current_exe().unwrap();
-        let result = job
-            .run(program.to_str().unwrap(), Duration::from_millis(150), None)
+        let result = plan
+            .run(
+                program.to_str().unwrap(),
+                Duration::from_millis(150),
+                &output,
+                None,
+            )
             .await;
         assert_eq!(result, Err("ffmpeg timed out"));
+        drop(output);
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_encoder_is_an_error_not_a_hang() {
+        let plan = MediaPlan::audio_range(1.0, 2.0, "film.mkv", 1, None, None, None).unwrap();
+        assert_eq!(
+            plan.execute("definitely-not-ffmpeg-subtitleminer", None)
+                .await,
+            Err("could not run ffmpeg")
+        );
     }
 }

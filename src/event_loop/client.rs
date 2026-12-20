@@ -23,6 +23,7 @@ use super::media_dispatch::{CLIENT_PENDING_LIMIT, encode_reply, media_reply};
 use super::mining::Mine;
 use super::player::{PLAYBACK_SEND_INTERVAL, Playback, SubtitleEvent};
 use super::protocol::{self, Envelope, ProtocolRequest};
+use super::scheduler::SharedPriority;
 use super::updates::start_update;
 
 fn local_authority(value: &str) -> bool {
@@ -61,8 +62,9 @@ pub(super) struct ClientJobs {
     pub(super) set: JoinSet<Message>,
     pub(super) mining_tx: Option<mpsc::Sender<Mine>>,
     pub(super) pending_mine: Option<Mine>,
-    /// By request_id, so the page can cancel a prefetch it no longer needs.
-    pub(super) by_request: HashMap<u64, AbortHandle>,
+    /// By request_id, so the page can cancel a prefetch it no longer needs or raise its
+    /// priority when it needs it after all.
+    pub(super) by_request: HashMap<u64, (AbortHandle, SharedPriority)>,
 }
 
 fn text(value: serde_json::Value) -> Message {
@@ -314,9 +316,20 @@ pub(super) async fn handle_request(
             command(&request, queued)
         }
         ProtocolRequest::Cancel { cancel_id } => {
-            if let Some(job) = jobs.by_request.remove(&cancel_id) {
+            if let Some((job, _)) = jobs.by_request.remove(&cancel_id) {
                 job.abort();
                 debug!("[client:{}] Cancelled request {}", client_id, cancel_id);
+            }
+            None
+        }
+        ProtocolRequest::Prioritize {
+            prioritize_id,
+            priority,
+        } => {
+            if let Some((_, current)) = jobs.by_request.get(&prioritize_id) {
+                current.raise(priority);
+                state.media.scheduler.reconsider();
+                debug!("[client:{client_id}] Request {prioritize_id} now {priority:?}");
             }
             None
         }
@@ -330,20 +343,22 @@ pub(super) async fn handle_request(
             let Envelope {
                 request_id,
                 binary,
-                low_priority,
+                priority,
                 ..
             } = envelope;
+            let priority = SharedPriority::new(priority);
             let id = request_id.as_u64();
             let binary_id = id.filter(|_| binary);
             let state = state.clone();
+            let job_priority = priority.clone();
             let job = jobs.set.spawn(async move {
                 let _queue_slot = queue_slot;
-                let result = media_reply(media, &state, low_priority, binary_id).await;
+                let result = media_reply(media, &state, job_priority, binary_id).await;
                 encode_reply(result, request_id, binary_id.is_some()).await
             });
             if let Some(id) = id {
-                jobs.by_request.retain(|_, job| !job.is_finished());
-                jobs.by_request.insert(id, job);
+                jobs.by_request.retain(|_, (job, _)| !job.is_finished());
+                jobs.by_request.insert(id, (job, priority));
             }
             None
         }
@@ -364,7 +379,11 @@ mod tests {
         timeout(Duration::from_secs(5), async {
             let commands = Arc::new(CommandQueue::new());
             let state = test_state(commands.clone());
-            let _hold = state.media.slots().acquire_many(2).await.unwrap();
+            let busy = super::super::scheduler::SharedPriority::new(Default::default());
+            let _hold = (
+                state.media.scheduler.acquire(&busy).await,
+                state.media.scheduler.acquire(&busy).await,
+            );
             state.history.insert_for_test(line(1)).await;
             let (events, rx) = broadcast::channel(2);
             let (playback, playback_rx) = watch::channel(Playback::default());

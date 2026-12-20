@@ -50,12 +50,25 @@ test('media requests carry the envelope the server expects', async () => {
   const { media, sent } = mediaAt(1)
   const prefetch = request('audio prefetch')
   const { request_id: _id, binary: _binary, priority: _priority, ...payload } = prefetch
-  const abandoned = media.request('prefetch', 1, payload, 1, false, true)
+  const abandoned = media.request('prefetch', 1, payload, 1, false, 'low')
   assert.deepEqual(sent[0], { ...prefetch, request_id: sent[0].request_id })
   media.abandon('prefetch')
   await assert.rejects(abandoned, /no longer needed/)
   assert.deepEqual(sent[1], { request: 'cancel', cancel_id: sent[0].request_id })
   assert.deepEqual(Object.keys(sent[1]).sort(), Object.keys(request('cancel a prefetch')).sort())
+})
+
+test('a send joining a prefetch raises it the way the server expects', () => {
+  const { media, sent } = mediaAt(request('raise a prefetch a send now needs').prioritize_id)
+  void media.request('clip', 1, { request: 'audio', id: 7 }, 1, false, 'low').catch(() => {})
+  void media.request('clip', 1, { request: 'audio', id: 7 }, 1, false, 'high').catch(() => {})
+  assert.deepEqual(sent.at(-1), request('raise a prefetch a send now needs'))
+  const { request_id: _id, ...send } = request('media for a card being sent')
+  void media
+    .request('send', 1, { ...send, binary: undefined, priority: undefined }, 1, false, 'high')
+    .catch(() => {})
+  assert.equal(sent.at(-1).priority, 'high')
+  media.cancel('done')
 })
 
 test('a media error reaches the request with its id', async () => {
