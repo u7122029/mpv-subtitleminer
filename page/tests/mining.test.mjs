@@ -143,3 +143,30 @@ test('shortcut and page share one lock and shortcut leaves selection alone', asy
   )
   assert.equal(clears.length, 1)
 })
+
+test('a selection made while a card is being written survives its completion', async () => {
+  const { flow, clears } = fixture()
+  let generation = 0
+  const changing = useMining(
+    { getNote: async () => null, updateNoteFields: async () => {} },
+    { success() {}, error() {} },
+    {
+      busy: () => false,
+      selection: () => [[{ id: 1, sub_end: 2 }], []],
+      generation: () => generation,
+      clear: () => clears.push('cleared'),
+      restored() {},
+      browse() {},
+    },
+  )
+  await changing.runCardFlow(
+    'failed',
+    () => 'ok',
+    async () => {
+      generation++ // the user picked new lines meanwhile
+      return 5
+    },
+  )
+  assert.deepEqual(clears, [])
+  assert.equal(flow.sendingToAnki.value, false)
+})

@@ -12,6 +12,8 @@ type Change = {
   after: Fields
 }
 type Line = { id: number; sub_end: number }
+/** A field change recorded for undo. */
+type Recorded = { id: number; noteId: number }
 type Selection<T> = {
   primaryMsgs: T[]
   secondaryMsgs: T[]
@@ -28,7 +30,7 @@ type MiningFlow<T> = {
   runCardFlow: (
     errorFallback: string,
     successMessage: (count: number) => string,
-    run: (selection: Selection<T>) => Promise<string | number | Change | null | undefined>,
+    run: (selection: Selection<T>) => Promise<string | number | Recorded | null | undefined>,
     shortcut?: [T[], T[]],
   ) => Promise<string>
 }
