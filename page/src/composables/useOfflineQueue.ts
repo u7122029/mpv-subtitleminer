@@ -2,6 +2,7 @@ import { ref, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import { AnkiUnavailable, getVersion, type NoteInfo } from '../services/ankiConnect'
 import type { WordCardSettings, SentenceCardSettings } from '../types/settings'
 import type { ToastApi } from './useToast'
+import { stampDraft, upgradeDraft, type StoredDraft } from '../services/drafts.ts'
 
 export type Upload = { field: string; filename: string; data: Blob; kind: 'audio' | 'image' }
 type Word = {
@@ -93,10 +94,10 @@ export function useOfflineQueue(toast: ToastApi, busy: () => boolean, replay: Re
           : '',
     }
     // A Vue proxy cannot be structured-cloned. Keep the Blobs outside the JSON copy.
-    const data = {
+    const data = stampDraft({
       ...(JSON.parse(JSON.stringify({ ...draft, files: [] })) as Draft),
       files: draft.files,
-    }
+    })
     await transaction('readwrite', (meta, items) => {
       items.add(data, id)
       return meta.add(summary)
@@ -123,9 +124,11 @@ export function useOfflineQueue(toast: ToastApi, busy: () => boolean, replay: Re
         }
         try {
           await getVersion()
-          const draft = await transaction<Draft>(
-            'readonly',
-            (_, items) => items.get(entry.id) as IDBRequest<Draft>,
+          const draft = upgradeDraft(
+            await transaction<StoredDraft>(
+              'readonly',
+              (_, items) => items.get(entry.id) as IDBRequest<StoredDraft>,
+            ),
           )
           await replay(draft, !!id, async () => {
             // A crash after this point must not trigger another automatic addNote.
@@ -164,8 +167,13 @@ export function useOfflineQueue(toast: ToastApi, busy: () => boolean, replay: Re
   onMounted(async () => {
     try {
       await refresh()
-    } catch {
-      toast.warning('Offline queue unavailable in this browser.')
+    } catch (error) {
+      // A newer release upgraded the database. Its queued changes stay where they are.
+      toast.warning(
+        error instanceof DOMException && error.name === 'VersionError'
+          ? 'The offline queue was saved by a newer version of mpv-subtitleminer. Update to see it.'
+          : 'Offline queue unavailable in this browser.',
+      )
       return
     }
     if (channel) channel.onmessage = () => void refresh()

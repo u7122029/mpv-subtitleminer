@@ -13,7 +13,7 @@ use super::SharedState;
 use super::history::Subtitle;
 use super::protocol::ProtocolRequest;
 use super::scheduler::{Priority, Scheduler, SharedPriority};
-use crate::media::MediaPlan;
+use crate::media::{Encoder, MediaPlan};
 use crate::mpv_capture::{Captures, Frame};
 
 /// Media requests a page may have queued or running at once.
@@ -30,31 +30,22 @@ pub(super) struct MediaDispatch {
     pub(super) scheduler: Scheduler,
     queue: Arc<Semaphore>,
     pub(super) captures: Captures,
-    /// The encoder to run instead of the configured ffmpeg (tests use a missing one).
-    program: Option<String>,
+    encoder: Encoder,
 }
 
 impl MediaDispatch {
-    /// `program` overrides the configured ffmpeg.
-    pub(super) fn new(program: Option<String>) -> Self {
+    pub(super) fn new(encoder: Encoder) -> Self {
         Self {
             scheduler: Scheduler::new(SLOTS, PREFETCH_SLOTS),
             queue: Arc::new(Semaphore::new(SERVER_PENDING_LIMIT)),
             captures: Captures::default(),
-            program,
+            encoder,
         }
     }
 
     /// A place in the server-wide queue, or None when it's full.
     pub(super) fn try_queue(&self) -> Option<OwnedSemaphorePermit> {
         self.queue.clone().try_acquire_owned().ok()
-    }
-
-    fn program(&self) -> &str {
-        match &self.program {
-            Some(program) => program,
-            None => crate::media::ffmpeg(),
-        }
     }
 
     #[cfg(test)]
@@ -130,7 +121,7 @@ pub(super) async fn media_reply(
         debug!("Captured current frame from mpv");
         return Ok((reply, bytes));
     }
-    Ok((reply, plan.execute(media.program(), binary_id).await?))
+    Ok((reply, plan.execute(&media.encoder, binary_id).await?))
 }
 
 /// Looks up the lines a media request names and plans the job, with the JSON reply fields
@@ -195,10 +186,10 @@ pub(super) fn prepare_media(
 #[cfg(test)]
 mod tests {
     use super::super::client::{ClientJobs, handle_request};
-    use super::super::history::line;
     use super::super::test_state;
     use super::*;
     use crate::mpv_commands::CommandQueue;
+    use crate::testing::line;
 
     #[test]
     fn range_thumbnail_requires_both_endpoints_and_echoes_them() {

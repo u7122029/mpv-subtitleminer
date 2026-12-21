@@ -1,5 +1,5 @@
 use std::io::Result;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 #[cfg(unix)]
 type Inner = tokio::net::UnixStream;
@@ -7,8 +7,8 @@ type Inner = tokio::net::UnixStream;
 #[cfg(windows)]
 type Inner = tokio::net::windows::named_pipe::NamedPipeClient;
 
-pub type MpvReader = BufReader<tokio::io::ReadHalf<Inner>>;
-pub type MpvWriter = tokio::io::WriteHalf<Inner>;
+pub type MpvReader = BufReader<Box<dyn AsyncRead + Send + Unpin>>;
+pub type MpvWriter = Box<dyn AsyncWrite + Send + Unpin>;
 
 pub struct MpvStream {
     reader: MpvReader,
@@ -17,12 +17,16 @@ pub struct MpvStream {
 
 impl MpvStream {
     pub async fn connect(path: &str) -> Result<Self> {
-        let stream = Self::connect_inner(path).await?;
+        Ok(Self::from_io(Self::connect_inner(path).await?))
+    }
+
+    /// Talks mpv's JSON IPC over any byte stream (tests use an in-memory pipe).
+    pub fn from_io(stream: impl AsyncRead + AsyncWrite + Send + 'static) -> Self {
         let (reader, writer) = tokio::io::split(stream);
-        Ok(Self {
-            reader: BufReader::new(reader),
-            writer,
-        })
+        Self {
+            reader: BufReader::new(Box::new(reader)),
+            writer: Box::new(writer),
+        }
     }
 
     pub async fn read_line(&mut self, buf: &mut String) -> Result<usize> {

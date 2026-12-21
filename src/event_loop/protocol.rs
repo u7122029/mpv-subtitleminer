@@ -194,7 +194,7 @@ pub(super) fn update_status(state: &str, version: &str, message: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event_loop::history::line;
+    use crate::testing::line;
 
     const FIXTURES: &str = include_str!("../../protocol/messages.json");
 

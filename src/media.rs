@@ -58,6 +58,27 @@ pub(crate) fn ffmpeg() -> &'static str {
     FFMPEG_PATH.get().map(|s| s.as_str()).unwrap_or("ffmpeg")
 }
 
+/// The program that encodes media: the configured ffmpeg, or a stand-in in tests.
+pub struct Encoder {
+    program: String,
+    /// Arguments placed before each plan's own.
+    leading: Vec<String>,
+}
+
+impl Encoder {
+    /// The configured ffmpeg (see `init_ffmpeg_path`).
+    pub fn ffmpeg() -> Self {
+        Self::new(ffmpeg(), Vec::new())
+    }
+
+    pub fn new(program: &str, leading: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            leading,
+        }
+    }
+}
+
 fn resolve_ffmpeg_path(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -491,30 +512,31 @@ impl MediaPlan {
         self.frame.as_ref()
     }
 
-    /// Runs ffmpeg (`program`), returning the file, prefixed with `binary_id` if given.
+    /// Runs the encoder, returning the file, prefixed with `binary_id` if given.
     pub async fn execute(
         &self,
-        program: &str,
+        encoder: &Encoder,
         binary_id: Option<u64>,
     ) -> Result<Vec<u8>, &'static str> {
         let output = TempFile::new(self.prefix, &self.extension);
-        self.run(program, Duration::from_secs(180), &output, binary_id)
+        self.run(encoder, Duration::from_secs(180), &output, binary_id)
             .await
     }
 
     async fn run(
         &self,
-        program: &str,
+        encoder: &Encoder,
         limit: Duration,
         output: &TempFile,
         binary_id: Option<u64>,
     ) -> Result<Vec<u8>, &'static str> {
         let mut args = self.args.clone();
         args.extend(["-y".into(), output.0.display().to_string()]);
-        info!("[media] Running: {} {}", program, args.join(" "));
+        info!("[media] Running: {} {}", encoder.program, args.join(" "));
         let result = tokio::time::timeout(
             limit,
-            Command::new(program)
+            Command::new(&encoder.program)
+                .args(&encoder.leading)
                 .args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -612,15 +634,9 @@ mod tests {
     #[test]
     fn only_plain_still_jpegs_can_be_captured_by_mpv() {
         let sub = Subtitle {
-            id: 4,
-            text: String::new(),
             sub_start: 10.0,
             sub_end: 12.0,
-            media_path: "film.mkv".into(),
-            aid: 1,
-            track: crate::event_loop::SubtitleTrack::Primary,
-            style: String::new(),
-            name: String::new(),
+            ..crate::testing::line(4)
         };
         let plan = |config: &str| {
             MediaPlan::thumbnail(&sub, Some(serde_json::from_str(config).unwrap())).unwrap()
@@ -641,37 +657,15 @@ mod tests {
         assert_eq!(plan(r#"{"is_animated":true}"#).args[1], "10.000");
     }
 
-    #[test]
-    #[ignore = "subprocess fixture for timeout test"]
-    fn slow_encoder() {
-        std::thread::sleep(Duration::from_secs(10));
-    }
-
     #[tokio::test]
     async fn timed_out_encoder_removes_partial_file() {
         let output = TempFile::new("partial", "mp3");
         let path = output.0.clone();
         fs::write(&path, b"partial").unwrap();
-        let plan = MediaPlan {
-            args: vec![
-                "--ignored".into(),
-                "--exact".into(),
-                "media::tests::slow_encoder".into(),
-                // The output arguments follow; make the test harness take them as filters.
-                "--".into(),
-            ],
-            extension: "mp3".into(),
-            prefix: "partial",
-            frame: None,
-        };
-        let program = env::current_exe().unwrap();
+        let plan = MediaPlan::audio_range(1.0, 2.0, "film.mkv", 1, None, None, None).unwrap();
+        let encoder = crate::testing::fake_encoder(Duration::from_secs(10), None);
         let result = plan
-            .run(
-                program.to_str().unwrap(),
-                Duration::from_millis(150),
-                &output,
-                None,
-            )
+            .run(&encoder, Duration::from_millis(150), &output, None)
             .await;
         assert_eq!(result, Err("ffmpeg timed out"));
         drop(output);
@@ -682,8 +676,7 @@ mod tests {
     async fn a_missing_encoder_is_an_error_not_a_hang() {
         let plan = MediaPlan::audio_range(1.0, 2.0, "film.mkv", 1, None, None, None).unwrap();
         assert_eq!(
-            plan.execute("definitely-not-ffmpeg-subtitleminer", None)
-                .await,
+            plan.execute(&crate::testing::missing_encoder(), None).await,
             Err("could not run ffmpeg")
         );
     }

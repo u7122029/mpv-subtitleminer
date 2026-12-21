@@ -367,10 +367,10 @@ pub(super) async fn handle_request(
 
 #[cfg(test)]
 mod tests {
-    use super::super::history::line;
     use super::super::test_state;
     use super::*;
     use crate::mpv_commands::CommandQueue;
+    use crate::testing::line;
     use tokio::net::TcpListener;
     use tokio::time::{Duration, timeout};
 

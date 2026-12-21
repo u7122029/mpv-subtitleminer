@@ -86,6 +86,25 @@
   // type's fields are known.
   let guessExtraExamplesField = loaded.guessExtraExamplesField
   watch(settings, (value) => storeSettings(value), { deep: true })
+  if (loaded.keptNewer)
+    toast.warning(
+      'These settings were saved by a newer version of mpv-subtitleminer. A copy was kept for when you update again.',
+    )
+  const { restore } = loaded
+  if (restore)
+    toast.info(
+      'An older version of mpv-subtitleminer changed your settings. The ones you had before were kept.',
+      {
+        duration: 30000,
+        action: {
+          label: 'Restore',
+          onClick: () => {
+            settings.value = restore()
+            toast.success('Settings restored.')
+          },
+        },
+      },
+    )
 
   const ankiConfigured = computed(() => wordCardReady(settings.value.anki.word))
   const sentenceConfigured = computed(() => {

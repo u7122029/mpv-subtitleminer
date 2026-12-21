@@ -182,23 +182,9 @@ impl History {
 }
 
 #[cfg(test)]
-pub(super) fn line(id: u64) -> Subtitle {
-    Subtitle {
-        id,
-        text: format!("line {id}"),
-        sub_start: id as f64,
-        sub_end: id as f64 + 1.0,
-        track: SubtitleTrack::Primary,
-        media_path: "test.mkv".into(),
-        aid: 1,
-        style: String::new(),
-        name: String::new(),
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::line;
 
     fn key(text: &str) -> SubtitleKey {
         (

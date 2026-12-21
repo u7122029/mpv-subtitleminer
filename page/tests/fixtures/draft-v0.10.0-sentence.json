@@ -1,0 +1,16 @@
+{
+  "kind": "sentence",
+  "config": {
+    "deck": "Deck",
+    "noteType": "Sentence",
+    "primaryField": "Text",
+    "secondaryField": "",
+    "audioField": "Audio",
+    "imageField": "",
+    "metadataField": "",
+    "tags": []
+  },
+  "fields": { "Text": "食べたい。" },
+  "text": "食べたい。",
+  "files": []
+}

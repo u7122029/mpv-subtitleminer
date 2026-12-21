@@ -121,10 +121,10 @@ impl SharedState {
 #[cfg(test)]
 mod tests {
     use super::super::client::{ClientJobs, handle_request};
-    use super::super::history::line;
     use super::super::test_state;
     use super::*;
     use crate::mpv_commands::CommandQueue;
+    use crate::testing::line;
 
     #[tokio::test]
     async fn mine_routes_once_and_only_accepts_the_matching_result() {
