@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/u7122029/mpv-subtitleminer/master/i
 
 For a ZIP download, portable mpv, Flatpak or a specific version, see [Installation and updates](docs/installation.md).
 
-**Updating** · Choose **Update** in the top bar or **Settings → Connection**. You can also rerun the installer. Use the installer once if you’re upgrading from v0.3.0 or earlier.
+**Updating** · Choose **Update** in the top bar or **Settings → Connection**. You can also rerun the installer. Use the installer once if you’re upgrading from v0.3.0 or earlier. Settings and pending sends carry over between versions. If you install an older version, it keeps a copy of settings from the newer one, and updating again offers to restore them.
 
 The mpv script starts a local server and sets up its own IPC socket unless you already have one. The browser talks to AnkiConnect on the same computer. The default setup requires no edits to `mpv.conf` or AnkiConnect.
 
@@ -103,7 +103,7 @@ For **Ctrl+m**, keep one page connected to that video. The shortcut uses the cur
 ## While you watch
 
 - **Already mined** · A ✓ marks a matching sentence in your configured Anki decks. The page checks cleaned text, including extra examples. Confirm duplicates on the page. Reload to pick up external edits.
-- **Offline mining** · If AnkiConnect is unreachable, **Pending** keeps changes and media in this browser. Return to the same address and port. A visible page retries eligible sends every 15 seconds. Choose **Review** for unknown targets or conflicts. If a reply was lost, check Anki before retrying. Clearing site data deletes the queue.
+- **Offline mining** · If AnkiConnect is unreachable, **Pending** keeps changes and media in this browser. Return to the same address and port. A visible page retries eligible sends every 15 seconds. Choose **Review** for unknown targets or conflicts. If a reply was lost, check Anki before retrying. Changes saved by a newer version wait until you update again. Clearing site data deletes the queue.
 - **Subtitles** · Filter signs and dialogue by ASS style or name. **Settings → Display & text** lets you clean text with regular expressions. To change the default Japanese and English tracks or rebind `mine_key`, edit [the script options](mpv/script-opts/mpv-subtitleminer.conf) in your mpv config folder and restart mpv. Leave `mine_key` empty to disable the shortcut.
 - **Multiple videos** · Click **Connect** to discover other mpv windows. Switch timelines with the port selector. Each keeps its own selection until the file changes or the server restarts.
 
@@ -164,7 +164,7 @@ Start with **Settings → Connection**. If the page won’t open, check [player 
 
 ## Building from source
 
-See [Build and test locally](docs/development.md) for prerequisites, build commands, local installation and browser tests.
+See [Build and test locally](docs/development.md) for prerequisites, build commands, local installation, browser tests and the stand-ins for mpv, ffmpeg and AnkiConnect that the tests use.
 
 ---
 
