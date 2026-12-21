@@ -1,0 +1,34 @@
+{
+  "kind": "word",
+  "config": {
+    "deck": "",
+    "noteType": "Word",
+    "frontField": "Front",
+    "sentenceField": "S",
+    "secondaryField": "T",
+    "audioField": "A",
+    "imageField": "",
+    "extraExamplesField": "More",
+    "maxCardAgeMinutes": 5,
+    "tags": ["mined"]
+  },
+  "shown": {
+    "noteId": 1,
+    "modelName": "Word",
+    "tags": [],
+    "fields": {
+      "Front": { "value": "食べる", "order": 0 },
+      "S": { "value": "", "order": 1 },
+      "T": { "value": "", "order": 2 },
+      "A": { "value": "", "order": 3 },
+      "More": { "value": "", "order": 4 }
+    }
+  },
+  "noteId": 1,
+  "mode": "fill",
+  "index": null,
+  "translation": "I want to eat.",
+  "label": "食べる",
+  "text": "食べたい。",
+  "files": []
+}

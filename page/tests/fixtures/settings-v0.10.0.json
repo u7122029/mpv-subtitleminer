@@ -1,0 +1,78 @@
+{
+  "cardStyle": {
+    "accent": "#3366cc",
+    "fontSize": 20,
+    "showExamples": true
+  },
+  "anki": {
+    "word": {
+      "deck": "Japanese",
+      "noteType": "Kaishi",
+      "frontField": "Word",
+      "sentenceField": "Sentence",
+      "secondaryField": "Translation",
+      "audioField": "SentenceAudio",
+      "imageField": "Picture",
+      "extraExamplesField": "Examples",
+      "maxCardAgeMinutes": 5,
+      "tags": [
+        "mpv-subtitleminer",
+        "anime"
+      ]
+    },
+    "sentence": {
+      "deck": "Sentences",
+      "noteType": "Sentence",
+      "primaryField": "Text",
+      "secondaryField": "",
+      "audioField": "Audio",
+      "imageField": "Image",
+      "metadataField": "Source",
+      "tags": [
+        "mpv-subtitleminer"
+      ]
+    }
+  },
+  "connection": {
+    "host": "127.0.0.1",
+    "ports": [
+      61777,
+      61790
+    ],
+    "checkForUpdates": true
+  },
+  "display": {
+    "subtitleFontSize": 110,
+    "secondaryFontSize": 95,
+    "mediaFilenameRegex": "^\\[.*?\\]\\s*|\\s*S\\d+E\\d+.*$",
+    "mediaFilenameRegexEnabled": true,
+    "sentenceCleanRegex": "\\(.*?\\)",
+    "sentenceCleanRegexEnabled": false,
+    "secondaryCleanRegex": "\\(.*?\\)",
+    "secondaryCleanRegexEnabled": false,
+    "showSecondaryColumn": true,
+    "timelineZoom": 140,
+    "primaryColumnFraction": 0.5
+  },
+  "media": {
+    "audioOffsetStart": 0.25,
+    "audioOffsetEnd": 0.25,
+    "imageFormat": "jpeg",
+    "imageCapture": "subtitles",
+    "imageQuality": 5,
+    "imageAnimated": false,
+    "audioFormat": "opus",
+    "audioQuality": 128,
+    "audioFilters": "",
+    "audioNormalize": false,
+    "fadeInMs": 5,
+    "fadeOutMs": 0,
+    "imageSize": "640:-2",
+    "imageAdvanced": false,
+    "imageAdvancedArgs": "",
+    "imageAdvancedExtension": "",
+    "audioAdvanced": false,
+    "audioAdvancedArgs": "",
+    "audioAdvancedExtension": ""
+  }
+}

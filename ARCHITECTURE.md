@@ -18,6 +18,7 @@ flowchart LR
 2. The [page](page/src/App.vue) can connect to multiple players. It matches translations, tracks selections and builds a draft for a new sentence card or an edit to a word card. The mpv shortcut also routes through the page.
 3. The [media store](page/src/composables/useMediaStore.ts) requests screenshots and audio, shares one request among everyone who wants the same clip, and owns the cached blobs and their object URLs. The server [plans each job](src/media.rs) without side effects, then [captures the frame in mpv](src/mpv_capture.rs) or runs ffmpeg. Its [scheduler](src/event_loop/scheduler.rs) runs two jobs at once, sends first, then previews, then at most one prefetch, and raises a prefetch when a send needs it. Outstanding work is limited to 16 requests.
 4. The page checks for duplicates, uploads media and writes through [AnkiConnect](page/src/services/ankiConnect.ts). For edits it rechecks the destination before writing. The [offline queue](page/src/composables/useOfflineQueue.ts) preserves drafts and media across reloads. A lost reply can leave the outcome unknown.
+5. [Saved settings](page/src/services/settings.ts) and [queued drafts](page/src/services/drafts.ts) each carry a version and are upgraded step by step when loaded. A release that finds settings from a newer one uses what it can and keeps a copy, which that newer release offers to restore. A draft from a newer release stays queued for review.
 
 ## Design decisions
 
@@ -72,13 +73,13 @@ The [mining composable](page/src/composables/useMining.ts) already handles coord
 
 ### 5. Make settings upgrades safe
 
-- [ ] Version settings and persisted drafts separately. Test upgrades from saved fixtures and preserve records from unknown newer versions for recovery.
+- [x] Version settings and persisted drafts separately. Test upgrades from saved fixtures and preserve records from unknown newer versions for recovery. ([#40](https://github.com/u7122029/mpv-subtitleminer/pull/40))
 
 **Verify** a draft saved by the previous release still loads, and a settings record from a newer version is kept rather than overwritten.
 
 ### 6. Build test fixtures as needed
 
-- [ ] Share deterministic subtitle, fake mpv, encoder and AnkiConnect fixtures across integration tests. Build these as earlier phases need them.
+- [x] Share deterministic subtitle, fake mpv, encoder and AnkiConnect fixtures across integration tests. Build these as earlier phases need them. ([#40](https://github.com/u7122029/mpv-subtitleminer/pull/40))
 
 ## Deferred until needed
 

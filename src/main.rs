@@ -6,6 +6,8 @@ mod mpv_capture;
 mod mpv_commands;
 mod mpv_stream;
 mod self_update;
+#[cfg(test)]
+mod testing;
 
 use clap::Parser;
 use event_loop::{ServerInfo, run_server};

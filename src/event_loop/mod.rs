@@ -13,6 +13,8 @@
 
 mod ass;
 mod client;
+#[cfg(test)]
+mod end_to_end;
 mod history;
 mod media_dispatch;
 mod mining;
@@ -81,8 +83,17 @@ impl SharedState {
     }
 }
 
+/// Server state for tests. Encoding fails as if ffmpeg were missing.
 #[cfg(test)]
 fn test_state(commands: Arc<CommandQueue>) -> Arc<SharedState> {
+    test_state_with(commands, crate::testing::missing_encoder())
+}
+
+#[cfg(test)]
+fn test_state_with(
+    commands: Arc<CommandQueue>,
+    encoder: crate::media::Encoder,
+) -> Arc<SharedState> {
     SharedState::new(
         commands,
         ServerInfo {
@@ -90,8 +101,7 @@ fn test_state(commands: Arc<CommandQueue>) -> Arc<SharedState> {
             ffmpeg_version: None,
             install_dir: None,
         },
-        // Tests never start a player or an encoder.
-        MediaDispatch::new(Some("definitely-not-ffmpeg-subtitleminer".into())),
+        MediaDispatch::new(encoder),
     )
 }
 
@@ -125,7 +135,11 @@ pub async fn run_server(
 
     let mpv_commands = Arc::new(CommandQueue::new());
     info!("Serving the page from {}", info.page_path.display());
-    let state = SharedState::new(mpv_commands.clone(), info, MediaDispatch::new(None));
+    let state = SharedState::new(
+        mpv_commands.clone(),
+        info,
+        MediaDispatch::new(crate::media::Encoder::ffmpeg()),
+    );
     let (subtitle_tx, _) = broadcast::channel::<SubtitleEvent>(64);
 
     let mpv_state = state.clone();

@@ -1,0 +1,12 @@
+{
+  "version": 99,
+  "anki": {
+    "word": { "noteType": "Kaishi", "sentenceField": "Sentence", "tags": ["mined"] },
+    "sentence": { "deck": "Sentences", "noteType": "Sentence", "primaryField": "Text" },
+    "profiles": [{ "name": "Spanish" }]
+  },
+  "connection": { "host": "127.0.0.1", "ports": [{ "port": 61777, "label": "Desk" }] },
+  "display": { "timelineZoom": "wide", "subtitleFontSize": 120 },
+  "media": { "audioFormat": "opus" },
+  "furigana": { "enabled": true }
+}
