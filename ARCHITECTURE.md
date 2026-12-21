@@ -73,13 +73,13 @@ The [mining composable](page/src/composables/useMining.ts) already handles coord
 
 ### 5. Make settings upgrades safe
 
-- [x] Version settings and persisted drafts separately. Test upgrades from saved fixtures and preserve records from unknown newer versions for recovery.
+- [x] Version settings and persisted drafts separately. Test upgrades from saved fixtures and preserve records from unknown newer versions for recovery. ([#40](https://github.com/u7122029/mpv-subtitleminer/pull/40))
 
 **Verify** a draft saved by the previous release still loads, and a settings record from a newer version is kept rather than overwritten.
 
 ### 6. Build test fixtures as needed
 
-- [x] Share deterministic subtitle, fake mpv, encoder and AnkiConnect fixtures across integration tests. Build these as earlier phases need them.
+- [x] Share deterministic subtitle, fake mpv, encoder and AnkiConnect fixtures across integration tests. Build these as earlier phases need them. ([#40](https://github.com/u7122029/mpv-subtitleminer/pull/40))
 
 ## Deferred until needed
 
