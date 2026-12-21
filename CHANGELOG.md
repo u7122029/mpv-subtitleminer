@@ -2,6 +2,13 @@
 
 User-facing changes by release, newest first. Dates are publication dates in UTC. See [installation and updates](docs/installation.md) for upgrade instructions.
 
+## [v0.10.0](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.10.0) · 2026-12-21
+
+- Media for a card you are sending now goes ahead of background prefetching. A send that needs a clip already being prefetched moves it to the front of the queue instead of waiting.
+- Prefetching runs one job at a time, so hover previews stay quick while the page prepares media in the background.
+- New guides for [sentence mining](docs/sentence-mining.md), [word mining](docs/word-mining.md), [troubleshooting](docs/troubleshooting.md) and a [FAQ](docs/faq.md).
+- Internal restructuring of the page and server, with no change to settings or saved data.
+
 ## [v0.9.0](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.9.0) · 2026-12-19
 
 - Press **Ctrl+m** in mpv to send the current line and translation to a word card. Use **Undo** or **Recent changes** to restore edited example fields.
