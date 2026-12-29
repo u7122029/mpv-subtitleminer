@@ -2,7 +2,7 @@
 
 User-facing changes by release, newest first. Dates are publication dates in UTC. See [installation and updates](docs/installation.md) for upgrade instructions.
 
-## Unreleased
+## [v0.11.2](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.11.2) · 2026-12-29
 
 - **Pick lines to study** now only picks from sentences that are good to mine: complete, clear without having seen the scene, and showing how the phrase is used. It used to aim for 10 to 40 lines per episode, which let weak ones in.
 
