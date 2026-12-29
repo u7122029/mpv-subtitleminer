@@ -41,7 +41,7 @@ Both options are off at first, and use the same service.
 - Only a word's first line is checked.
 - If the check fails, **Find and add all** adds nothing, so you can review the list yourself.
 
-**Pick lines to study** is for what a dictionary can't tell, such as when a line matters because of its context. The model chooses lines with figures of speech, grammar or implied meaning and explains each one. They become sentence cards, so set up [sentence mining](sentence-mining.md) as well. The explanation goes in the field you choose, such as `Notes` in *Subminer Sentence*.
+**Pick lines to study** is for what a dictionary can't tell, such as when a line matters because of its context. The model chooses lines with expressions, figures of speech, grammar or implied meaning and explains each one. It only picks from sentences that are good to mine: complete, clear without having seen the scene, and showing how the phrase is used. A useful phrase in a poor sentence is left out, so some episodes give only a few lines. They become sentence cards, so set up [sentence mining](sentence-mining.md) as well. The explanation goes in the field you choose, such as `Notes` in *Subminer Sentence*.
 
 | Service | What you need | Model used |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ The chat app gets the same text a paid service would. **Find and add all** stops
 2. Choose **Local model** under **Service**. Set **Server address** to the one `llama-server` prints when it starts. It's usually `http://127.0.0.1:9931`, or port 8080 in older versions.
 3. Leave **Model** empty unless your server offers several. Enter an API key only if you started the server with `--api-key`.
 
-Small models pick weaker lines, flag good words and miss bad ones more often, so use the largest one that runs well on your computer. Lines are picked with thinking turned off where the model allows it.
+Small models pick weaker lines, flag good words and miss bad ones more often, so use the largest one that runs well on your computer. Lines are picked with thinking turned off where the model allows it. The model then thinks about its picks again and drops the weak ones. Expect about a minute for every 80 lines with an 8B model on an RTX 4080.
 
 Checking words needs thinking, so it's slow: about 2 seconds a word with an 8B model on an RTX 4080, or 10 minutes for 300 new words. A check that rejects most of the words it was given is ignored.
 

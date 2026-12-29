@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { useEpisodeMining } from '../src/composables/useEpisodeMining.ts'
 import { useTranscripts } from '../src/composables/useTranscripts.ts'
-import { findHighlights, parseHighlights } from '../src/services/aiHighlights.ts'
+import { findHighlights, highlightTask, parseHighlights } from '../src/services/aiHighlights.ts'
 import { aiService, storeApiKey } from '../src/services/aiProviders.ts'
 import { checkWords } from '../src/services/aiWordCheck.ts'
 import { localBaseUrl } from '../src/services/openAiChat.ts'
@@ -407,6 +407,19 @@ test('AI replies are checked against the lines', () => {
   ])
 })
 
+test('AI picks from poor sentences are left out', () => {
+  const verdicts = ['good', 'plain', 'fragment', 'needs_scene']
+  const picks = verdicts.map((verdict) => ({
+    ...{ ...PICK, first_line: 1, last_line: 1 },
+    ...{ verdict, phrase: verdict },
+  }))
+  const kept = parseHighlights(JSON.stringify({ picks }), 1)
+  assert.deepEqual(kept, [{ ...PICK, phrase: 'good', first: 0, last: 0 }])
+  const { properties, required } = highlightTask(['a'], 'en').schema.properties.picks.items
+  assert.deepEqual(properties.verdict.enum, verdicts)
+  assert.ok(required.includes('verdict'))
+})
+
 test('the AI request sends numbered lines and reads a streamed reply', async (t) => {
   const picks = [
     { first_line: 2, last_line: 2, kind: 'grammar', phrase: 'b', meaning: 'm', explanation: 'e' },
@@ -461,13 +474,19 @@ test('the AI request sends numbered lines and reads a streamed reply', async (t)
 })
 
 const PICK = { kind: 'grammar', phrase: 'b', meaning: 'm', explanation: 'e' }
-/** Answers chat requests with `reply(body)`: a Response, or a finish reason and picks. */
-function fakeChat(t, reply) {
-  const requests = []
+const allGood = (count) =>
+  Array.from({ length: count }, (_, i) => ({ number: i + 1, verdict: 'good' }))
+/** Answers chat requests with `reply(body)`: a Response, or a finish reason and picks.
+ *  A local model's second look at its picks goes to `review`, and is kept in `requests.reviews`. */
+function fakeChat(t, reply, review = allGood) {
+  const requests = Object.assign([], { reviews: [] })
   t.mock.method(globalThis, 'fetch', async (url, { body, headers }) => {
     const request = { url: String(url), body: JSON.parse(body), headers: new Headers(headers) }
-    requests.push(request)
-    const answer = reply(request.body, requests.length)
+    const { reviews } = request.body.response_format.json_schema.schema.properties
+    ;(reviews ? requests.reviews : requests).push(request)
+    const answer = reviews
+      ? { text: JSON.stringify({ reviews: review(reviews.maxItems) }) }
+      : reply(request.body, requests.length)
     if (answer instanceof Response) return answer
     const { finish = 'stop', picks = [], text = JSON.stringify({ picks }) } = answer
     const chunk = (choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`
@@ -559,6 +578,28 @@ test('a local model gets the episode in parts, and one bad part keeps the rest',
   assert.equal(requests[0].headers.get('authorization'), null)
   assert.equal('model' in requests[0].body, false)
   assert.match(requests[2].body.messages[1].content, /\n1\. line 160\n/)
+})
+
+test('a local model looks at its picks again and keeps the good ones', async (t) => {
+  const pick = { ...PICK, first_line: 1, last_line: 1 }
+  const requests = fakeChat(
+    t,
+    () => ({ picks: ['a', 'b', 'c'].map((phrase) => ({ ...pick, phrase })) }),
+    () => [
+      { number: 1, verdict: 'plain' },
+      { number: 2, verdict: 'good' },
+    ],
+  )
+  const { picks } = await findHighlights(['a', 'b', 'c'], serviceFor('local'), 'en', live)
+  // The third got no verdict, so it isn't known to be good.
+  assert.deepEqual(
+    picks.map((p) => [p.phrase, p.first]),
+    [['b', 1]],
+  )
+  const [first, second] = [requests[0].body, requests.reviews[0].body]
+  assert.equal(first.reasoning_effort, 'none')
+  assert.equal('reasoning_effort' in second, false)
+  assert.match(second.messages[1].content, /2\. b\n/)
 })
 
 test('a local pick with the wrong line number moves to the line with its phrase', async (t) => {
