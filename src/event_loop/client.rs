@@ -98,6 +98,7 @@ pub(super) async fn handle_client(
         &state.session_id,
         info.ffmpeg_version.as_deref(),
         can_update,
+        info.script_outdated,
     );
     ws_tx.send(text(server_info)).await?;
 

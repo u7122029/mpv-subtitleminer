@@ -16,6 +16,8 @@
     tracksKnown: boolean
     /** Every subtitle track of the file; null if the server doesn't list them. */
     available: LoadedTrack[] | null
+    /** The mpv script is from before an update and can't change tracks for the page. */
+    restartMpv: boolean
   }>()
   const emit = defineEmits<{ (e: 'choose', slot: SubtitleTrack, id: number | null): void }>()
 
@@ -108,11 +110,16 @@
         v-for="menu in menus"
         :key="menu.slot"
         class="np-item"
-        :title="trackLabel(menu.current)?.full ?? `No ${menu.slot} subtitle track selected`"
+        :title="
+          restartMpv
+            ? 'Restart mpv to finish updating, then you can change tracks here'
+            : (trackLabel(menu.current)?.full ?? `No ${menu.slot} subtitle track selected`)
+        "
       >
         <span class="np-key">{{ menu.name }}</span>
         <select
           class="np-select"
+          :disabled="restartMpv"
           :value="menu.current?.id ?? ''"
           @change="onChoose($event, menu.slot, menu.current)"
         >
@@ -220,6 +227,11 @@
     font: inherit;
     text-overflow: ellipsis;
     cursor: pointer;
+  }
+
+  .np-select:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
 
   .np-none {

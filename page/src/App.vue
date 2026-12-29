@@ -590,6 +590,7 @@
         ffmpegFound: ffmpeg.found === true,
         ffmpegVersion: asString(ffmpeg.version),
         canUpdate: d.can_update === true,
+        restartMpv: d.restart_mpv === true,
       }
       if (port === updatePort) onServerVersion(source.info.version)
       // Fill in the lines this page hasn't seen: all of the current file's recent lines
@@ -1685,10 +1686,10 @@
           }}
         </button>
         <button
-          v-else-if="updatePhase === 'restart-mpv'"
+          v-else-if="updatePhase === 'restart-mpv' || serverInfo?.restartMpv"
           class="update-pill"
           type="button"
-          title="The update is installed, but the server didn't restart on its own"
+          title="The update is installed, but mpv is still running the old script. Close mpv and open it again."
           @click="openSettings('connection')"
         >
           Restart mpv to finish updating
@@ -1803,6 +1804,7 @@
         :secondary="secondaryTrack"
         :tracks-known="tracksKnown"
         :available="active.available"
+        :restart-mpv="serverInfo?.restartMpv ?? false"
         @choose="chooseTrack"
       />
     </header>

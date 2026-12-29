@@ -32,6 +32,8 @@ If the page opens, start with **Settings → Connection**. Check the video name,
 
 ## Subtitle tracks
 
+**The track menus are greyed out, or j skips a track after an update.** Close every mpv window and open the video again. mpv keeps running the old script until it restarts.
+
 **No rows appear.** Play across a subtitle boundary. Confirm that mpv has selected a text track, then check the page’s style and name filters. Try a local video with a known text subtitle file. The server receives lines as they play. It cannot read text baked into the video picture.
 
 **Missing translation.** Check the secondary track name and whether the secondary column is visible on the page. **Ctrl+e** controls display in the player. A signs or songs track is empty during dialogue. If one is selected, choose the dialogue track from the **Secondary** menu on the page and check the [language preferences](subtitle-configuration.md).

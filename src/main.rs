@@ -42,6 +42,20 @@ struct Args {
     /// the mpv script knows this launch attempt is ready for the page to be opened
     #[arg(long)]
     ready_token: Option<String>,
+
+    /// Whether the running mpv script still matches the installed one: "current" or
+    /// "outdated" (an update replaced it, and mpv has to be restarted to load it)
+    #[arg(long)]
+    script_state: Option<String>,
+}
+
+/// Whether mpv is still running a script from before an update. Scripts up to v0.11.0 send a
+/// ready token but no state. With neither, the server was started by hand.
+fn script_outdated(script_state: Option<&str>, ready_token: Option<&str>) -> bool {
+    match script_state {
+        Some(state) => state == "outdated",
+        None => ready_token.is_some(),
+    }
 }
 
 #[tokio::main]
@@ -70,10 +84,18 @@ async fn main() {
         Some(dir) => log::info!("Installed in {} (the page can update it)", dir.display()),
         None => log::info!("Not in an installed mpv config folder; updates from the page are off"),
     }
+    let script_outdated =
+        script_outdated(args.script_state.as_deref(), args.ready_token.as_deref());
+    if script_outdated {
+        log::warn!(
+            "mpv is running an older mpv-subtitleminer script; restart mpv to load the new one"
+        );
+    }
     let info = ServerInfo {
         page_path,
         ffmpeg_version,
         install_dir,
+        script_outdated,
     };
 
     if let Err(e) = run_server(
@@ -87,5 +109,18 @@ async fn main() {
     {
         eprintln!("Error: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script_outdated;
+
+    #[test]
+    fn only_a_replaced_or_older_script_is_outdated() {
+        assert!(script_outdated(Some("outdated"), Some("token")));
+        assert!(script_outdated(None, Some("token")));
+        assert!(!script_outdated(Some("current"), Some("token")));
+        assert!(!script_outdated(None, None));
     }
 }

@@ -1,6 +1,17 @@
 local utils = require("mp.utils")
 local options = require("mp.options")
 
+-- This script's file as it is now. mpv only reads it at startup, so after an update it no
+-- longer matches what's running (see try_start_on_port).
+local script_path = debug.getinfo(1, "S").source:match("^@(.*)$")
+local function read_script_file()
+  local file = script_path and io.open(script_path, "rb")
+  local text = file and file:read("*a")
+  if file then file:close() end
+  return text
+end
+local loaded_script = read_script_file()
+
 -- Tag on mpv's on-screen messages; gains the version once the binary has been found
 -- (see read_binary_version), e.g. "[mpv-subtitleminer v0.4.0]".
 local osd_tag = "[mpv-subtitleminer]"
@@ -240,6 +251,10 @@ local function try_start_on_port(port_index)
 
   local args = { binary_path, mpv_socket, tostring(port), ffmpeg_path, "--page-path", page_path,
     "--ready-token", token }
+  -- Lets the page ask for an mpv restart when an update replaced this script.
+  local script_file = read_script_file()
+  table.insert(args, "--script-state")
+  table.insert(args, script_file and script_file ~= loaded_script and "outdated" or "current")
   local mpv_pid = get_mpv_pid()
   if mpv_pid then
     table.insert(args, "--expected-mpv-pid")

@@ -206,15 +206,15 @@
         state: 'pending',
         detail: 'Installed; restarting the server…',
       })
-    } else if (props.updatePhase === 'restart-mpv') {
+    } else if (props.updatePhase === 'restart-mpv' || props.serverInfo?.restartMpv) {
       list.push({
         id: 'updates',
         title: 'Updates',
         state: 'warn',
         detail: 'Installed; restart mpv to finish',
         help:
-          "The server didn't restart on its own (the mpv script that's running is from an " +
-          'older version). Close mpv and open it again to use the new version.',
+          'mpv is still running the script from the older version. Until you close mpv and open ' +
+          'it again, its new keys and the track menus on this page won’t work.',
       })
     } else if (!props.checkForUpdates) {
       list.push({ id: 'updates', title: 'Updates', state: 'off', detail: 'Update check is off' })
