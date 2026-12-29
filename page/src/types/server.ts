@@ -23,4 +23,9 @@ export interface ServerInfo {
    * installer, and this page is on the same computer). False for servers before v0.4.0.
    */
   canUpdate: boolean
+  /**
+   * mpv is still running the script from before an update, so its keys, subtitle button and
+   * the track menus don't work as they should until mpv is restarted.
+   */
+  restartMpv: boolean
 }

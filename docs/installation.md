@@ -74,6 +74,6 @@ On Windows the server is `mpv-subtitleminer.exe` and the ZIP includes `ffmpeg.ex
 
 Open a video, press **Ctrl+o**, then open **Settings → Connection**. The checklist reports the page and server versions separately. If they differ, reopen the page from mpv after restarting the player.
 
-Choose **Update** when offered, or rerun the installer. The app and the [Anki card styles](../anki/README.md#card-style-version) have separate versions. Updating the app leaves your existing Anki templates in place.
+Choose **Update** when offered, or rerun the installer. Then close mpv and open it again, because it only loads the new script at startup. The page shows **Restart mpv to finish updating** until you do. The app and the [Anki card styles](../anki/README.md#card-style-version) have separate versions. Updating the app leaves your existing Anki templates in place.
 
 [All guides](../README.md#documentation) · [Troubleshooting](troubleshooting.md) · [FAQ](faq.md)

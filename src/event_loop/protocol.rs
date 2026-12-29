@@ -144,6 +144,7 @@ pub(super) fn server_info(
     session_id: &str,
     ffmpeg_version: Option<&str>,
     can_update: bool,
+    restart_mpv: bool,
 ) -> Value {
     json!({
         "type": "server_info",
@@ -151,6 +152,7 @@ pub(super) fn server_info(
         "version": env!("CARGO_PKG_VERSION"),
         "ffmpeg": { "found": ffmpeg_version.is_some(), "version": ffmpeg_version },
         "can_update": can_update,
+        "restart_mpv": restart_mpv,
     })
 }
 
@@ -285,7 +287,7 @@ mod tests {
             update_status("error", "1.2.3", Some("not a release version")),
             expect("update_status")
         );
-        let mut info = server_info("session-1", Some("7.1"), true);
+        let mut info = server_info("session-1", Some("7.1"), true, false);
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         info["version"] = expect("server_info")["version"].clone();
         assert_eq!(info, expect("server_info"));

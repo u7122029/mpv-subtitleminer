@@ -53,6 +53,8 @@ pub struct ServerInfo {
     /// The mpv config folder the installer put this server in; None turns off updating
     /// from the page (see `self_update`).
     pub install_dir: Option<std::path::PathBuf>,
+    /// mpv is running an older script than the installed one, so it needs a restart.
+    pub script_outdated: bool,
 }
 
 struct SharedState {
@@ -105,6 +107,7 @@ fn test_state_with(
             page_path: PathBuf::new(),
             ffmpeg_version: None,
             install_dir: None,
+            script_outdated: false,
         },
         MediaDispatch::new(encoder),
     )

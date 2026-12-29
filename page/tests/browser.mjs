@@ -64,7 +64,7 @@ function exercise() {
     constructor() {
       setTimeout(() => {
         this.onopen()
-        this.emit({ type: 'server_info', session_id: 'test' })
+        this.emit({ type: 'server_info', session_id: 'test', restart_mpv: true })
         this.emit({ type: 'media_changed', path: 'test.mkv' })
         for (const [id, subtitle] of ['Already', 'New', 'Third'].entries())
           this.emit({

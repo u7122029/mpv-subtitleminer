@@ -148,7 +148,8 @@
       "session_id": "session-1",
       "version": "0.0.0",
       "ffmpeg": { "found": true, "version": "7.1" },
-      "can_update": true
+      "can_update": true,
+      "restart_mpv": false
     },
     "subtitle": {
       "type": "subtitle",
