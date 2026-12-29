@@ -2,6 +2,16 @@
 
 User-facing changes by release, newest first. Dates are publication dates in UTC. See [installation and updates](docs/installation.md) for upgrade instructions.
 
+## [v0.11.0](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.11.0) · 2026-12-29
+
+- [Mine a whole episode](docs/episode-mining.md). **Mine episode** reads the full subtitle track, finds the words and expressions you don't have in Anki, and adds the ones you keep to a new or existing deck. It needs the [Yomitan API](https://github.com/yomidevs/yomitan-api#installation).
+- Optional [AI help](docs/episode-mining.md#ai-help) for episode mining can untick wrongly matched words, correct readings and pick lines worth studying. Use Claude, ChatGPT, Grok or a local llama.cpp model. To use a chat app without an API key, copy a prompt into it and paste the reply back.
+- [Choose subtitle tracks on the page](docs/subtitle-configuration.md#switch-tracks) with the **Subtitles** and **Secondary** menus. Each column shows only lines from its current track.
+- **j** and **J** in mpv now step through every subtitle track. mpv used to skip the one in use as the hidden secondary. **g s** and **g S** list the tracks. Keys set in your `input.conf` still win.
+- Adding a study-language subtitle file after opening a video no longer leaves a signs and songs track as the translation.
+- A line already on screen when the server connects now appears on the page.
+- Settings and queued cards carry a version, so they are upgraded safely between releases. If you go back to an older release, your newer settings are kept and can be restored later.
+
 ## [v0.10.0](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.10.0) · 2026-12-21
 
 - Media for a card you are sending now goes ahead of background prefetching. A send that needs a clip already being prefetched moves it to the front of the queue instead of waiting.
