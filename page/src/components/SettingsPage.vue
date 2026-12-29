@@ -188,6 +188,8 @@
         media,
         cardStyle: localStyle.value,
         display: localDisplay.value,
+        // Edited on the episode page, not here.
+        episode: initial.episode,
       }),
     )
   }

@@ -24,6 +24,7 @@ use super::mining::Mine;
 use super::player::{PLAYBACK_SEND_INTERVAL, Playback, SubtitleEvent};
 use super::protocol::{self, Envelope, ProtocolRequest};
 use super::scheduler::SharedPriority;
+use super::transcript::read_transcript;
 use super::updates::start_update;
 
 fn local_authority(value: &str) -> bool {
@@ -69,6 +70,13 @@ pub(super) struct ClientJobs {
 
 fn text(value: serde_json::Value) -> Message {
     Message::Text(value.to_string().into())
+}
+
+async fn transcript_reply(state: &SharedState, request_id: &serde_json::Value) -> Message {
+    text(match read_transcript(state).await {
+        Ok(read) => protocol::transcript(request_id, &read),
+        Err(reason) => protocol::media_error(request_id, reason),
+    })
 }
 
 pub(super) async fn handle_client(
@@ -296,6 +304,18 @@ pub(super) async fn handle_request(
                 .map_err(|_| ());
             command(&request, queued)
         }
+        ProtocolRequest::SetTrack { slot, id } => {
+            let id = id.map_or("no".to_string(), |id| id.to_string());
+            debug!("[client:{client_id}] {} track: {id}", slot.as_str());
+            let cmd = serde_json::json!({
+                "command": ["script-message", "subtitleminer-set-track", slot.as_str(), id]
+            });
+            let queued = state
+                .mpv_commands
+                .push(format!("{}\n", cmd))
+                .map_err(|_| ());
+            command(&request, queued)
+        }
         ProtocolRequest::Seek { time, exact } => {
             if !time.is_finite() {
                 return None;
@@ -353,6 +373,9 @@ pub(super) async fn handle_request(
             let job_priority = priority.clone();
             let job = jobs.set.spawn(async move {
                 let _queue_slot = queue_slot;
+                if matches!(media, ProtocolRequest::Transcript) {
+                    return transcript_reply(&state, &request_id).await;
+                }
                 let result = media_reply(media, &state, job_priority, binary_id).await;
                 encode_reply(result, request_id, binary_id.is_some()).await
             });

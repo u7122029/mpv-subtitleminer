@@ -35,7 +35,7 @@ export function useTargetSearch(
           if (current) loading.value = false
         }
       }
-      const timer = previous[0] ? setTimeout(run, 250) : undefined
+      const timer = previous[0] ? setTimeout(() => void run(), 250) : undefined
       onCleanup(() => {
         current = false
         clearTimeout(timer)

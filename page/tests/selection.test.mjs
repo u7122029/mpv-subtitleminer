@@ -8,7 +8,12 @@ import {
   skippedBetween,
 } from '../src/utils/selection.ts'
 import { useSelection } from '../src/composables/useSelection.ts'
-import { HISTORY_LIMIT, usePlayerSessions } from '../src/composables/usePlayerSessions.ts'
+import {
+  HISTORY_LIMIT,
+  onSelectedTrack,
+  usePlayerSessions,
+} from '../src/composables/usePlayerSessions.ts'
+import { trackOptionLabel } from '../src/utils/trackLabel.ts'
 import { useMediaRequests } from '../src/composables/useMediaRequests.ts'
 import { parseSubtitleMessage } from '../src/utils/serverMessages.ts'
 
@@ -123,6 +128,44 @@ test('lines leaving the window take their selection with them', () => {
   const newest = sessions.appendHistory(7, [subtitle(7, 5), subtitle(7, HISTORY_LIMIT + 3)])
   assert.equal(newest.id, HISTORY_LIMIT + 3)
   assert.equal(session.messages.length, HISTORY_LIMIT)
+})
+
+test('each column shows only lines from the track selected there', () => {
+  const { sessions } = sessionsWithMedia()
+  const session = sessions.sessionFor(7)
+  const from = (track, trackId) => ({ track, trackId })
+  const shown = (...args) => onSelectedTrack(session, from(...args))
+  const [ja, en, signs] = [5, 1, 2].map((id) => ({ id }))
+  // Servers that don't list tracks show everything, as before.
+  assert.ok(shown('primary', 9))
+
+  const available = [en, signs, ja]
+  sessions.setTracks(7, { primary: ja, secondary: signs, available })
+  assert.deepEqual([shown('primary', 5), shown('primary', 1)], [true, false])
+  assert.deepEqual([shown('secondary', 2), shown('secondary', 1)], [true, false])
+  assert.ok(shown('primary', null))
+  sessions.setTracks(7, { primary: en, secondary: null, available })
+  assert.deepEqual([shown('primary', 5), shown('primary', 1)], [false, true])
+  assert.equal(shown('secondary', 2), false)
+
+  // Closing the file keeps the lines of the last tracks; the next file has its own ids.
+  sessions.setTracks(7, { primary: null, secondary: null, available: [] })
+  assert.deepEqual([shown('primary', 5), shown('primary', 1)], [false, true])
+  sessions.changeMedia(7, 'next.mkv')
+  assert.ok(shown('primary', 5))
+})
+
+test('track names in the menu say when a track has little or no text', () => {
+  const track = { id: 2, title: null, lang: 'en', forced: false, image: false, external: false }
+  assert.equal(trackOptionLabel(track), '2: en')
+  assert.equal(
+    trackOptionLabel({ ...track, title: 'English (Signs & Songs)', forced: true }),
+    '2: English (Signs & Songs) · en',
+  )
+  assert.equal(
+    trackOptionLabel({ ...track, forced: true, image: true, external: true }),
+    '2: en · separate file · pictures, no text · signs or forced only',
+  )
 })
 
 test('a reconnect keeps the session; a new server on the port starts over', async () => {

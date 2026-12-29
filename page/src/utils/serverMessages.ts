@@ -18,9 +18,17 @@ export function parseLoadedTrack(value: JsonValue | undefined): LoadedTrack | nu
     title: asString(value.title),
     lang: asString(value.lang),
     codec: asString(value.codec),
+    forced: value.forced === true,
+    image: value.image === true,
     external: value.external === true,
     file: asString(value.file),
   }
+}
+
+/** Every subtitle track of the file, or null from servers that don't list them. */
+export function parseAvailableTracks(value: JsonValue | undefined): LoadedTrack[] | null {
+  if (!Array.isArray(value)) return null
+  return value.map(parseLoadedTrack).filter((track): track is LoadedTrack => track !== null)
 }
 
 /** A subtitle line from `port`'s server session `session`, or null if malformed. */
@@ -39,6 +47,7 @@ export function parseSubtitleMessage(
     id,
     subtitle,
     track,
+    trackId: asNumber(d.track_id),
     time_pos: asNumber(d.time_pos) ?? sub_start,
     sub_start,
     sub_end,

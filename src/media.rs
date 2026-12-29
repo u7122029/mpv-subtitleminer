@@ -505,6 +505,18 @@ impl MediaPlan {
         })
     }
 
+    /// One subtitle stream of `input` (such as `0:2`), converted to ASS.
+    pub fn subtitles(input: &str, stream: &str) -> Self {
+        Self {
+            args: ["-i", input, "-map", stream, "-c:s", "ass"]
+                .map(String::from)
+                .into(),
+            extension: "ass".into(),
+            prefix: "subs",
+            frame: None,
+        }
+    }
+
     /// The frame mpv can capture instead of running ffmpeg, if the page asked for that and
     /// the output is a plain still JPEG (which is what mpv's screenshots are). The caller
     /// still checks the frame is on screen, and falls back to `execute` if capturing fails.

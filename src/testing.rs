@@ -4,6 +4,7 @@
 //! - `FakeMpv` answers on the far end of an in-memory mpv IPC connection.
 //! - `fake_encoder` stands in for ffmpeg as a real child process.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -26,6 +27,7 @@ pub(crate) fn line(id: u64) -> Subtitle {
         sub_start: id as f64,
         sub_end: id as f64 + 1.0,
         track: SubtitleTrack::Primary,
+        track_id: None,
         media_path: "test.mkv".into(),
         aid: 1,
         style: String::new(),
@@ -61,6 +63,8 @@ pub(crate) struct FakeMpv {
     writer: Arc<tokio::sync::Mutex<WriteHalf<DuplexStream>>>,
     commands: Arc<Mutex<Vec<Value>>>,
     fail_screenshots: Arc<AtomicBool>,
+    /// The track ids mpv gives when asked, by property.
+    track_ids: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 impl FakeMpv {
@@ -72,7 +76,9 @@ impl FakeMpv {
             writer: Arc::new(tokio::sync::Mutex::new(writer)),
             commands: Arc::default(),
             fail_screenshots: Arc::default(),
+            track_ids: Arc::default(),
         };
+        let track_ids = mpv.track_ids.clone();
         let (writer, commands, fail) = (
             mpv.writer.clone(),
             mpv.commands.clone(),
@@ -98,6 +104,19 @@ impl FakeMpv {
                     let mut writer = writer.lock().await;
                     let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
                 }
+                if command["command"][0] == "get_property" {
+                    let property = command["command"][1].as_str().unwrap();
+                    let id = track_ids.lock().unwrap().get(property).copied();
+                    let error = if id.is_some() {
+                        "success"
+                    } else {
+                        "property unavailable"
+                    };
+                    let reply =
+                        json!({"request_id": command["request_id"], "error": error, "data": id});
+                    let mut writer = writer.lock().await;
+                    let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
+                }
                 commands.lock().unwrap().push(command);
             }
         });
@@ -113,6 +132,11 @@ impl FakeMpv {
             .write_all(format!("{event}\n").as_bytes())
             .await
             .unwrap();
+    }
+
+    /// The track id mpv gives when asked for `property`.
+    pub(crate) fn set_track_id(&self, property: &str, id: i64) {
+        self.track_ids.lock().unwrap().insert(property.into(), id);
     }
 
     /// Shows these primary subtitle events, replacing the ones on screen.
@@ -154,7 +178,7 @@ pub(crate) fn missing_encoder() -> Encoder {
 
 /// An encoder that runs this test binary as `fake_encoder_process` instead of ffmpeg. Each
 /// run waits `delay`, appends its start time (`-ss`) to `log` if given, then writes
-/// `fake <start>` as the output file.
+/// `fake <start>` as the output file, or two dialogue lines if that's an `.ass` file.
 pub(crate) fn fake_encoder(delay: Duration, log: Option<&Path>) -> Encoder {
     let exe = std::env::current_exe().unwrap();
     let mut leading: Vec<String> = [
@@ -197,7 +221,17 @@ fn fake_encoder_process() {
     }
     let delay = setting("delay-ms=").map_or(0, |ms| ms.parse().unwrap());
     std::thread::sleep(Duration::from_millis(delay));
-    fs::write(args.last().unwrap(), format!("fake {start}")).unwrap();
+    let output = args.last().unwrap();
+    if output.ends_with(".ass") {
+        let stream = args.iter().position(|a| a == "-map").unwrap() + 1;
+        let lines = [
+            dialogue(1.0, 2.0, &format!("line from {}", args[stream])),
+            dialogue(3.0, 4.0, "last line"),
+        ];
+        fs::write(output, lines.join("\n")).unwrap();
+        return;
+    }
+    fs::write(output, format!("fake {start}")).unwrap();
 }
 
 #[test]

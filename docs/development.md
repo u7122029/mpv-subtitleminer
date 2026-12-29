@@ -52,6 +52,7 @@ Server tests share stand-ins from [`src/testing.rs`](../src/testing.rs): subtitl
 | Players, history and reconnects | [Player sessions](../page/src/composables/usePlayerSessions.ts) |
 | Settings and field mapping | [Settings page](../page/src/components/SettingsPage.vue), [saved settings and their versions](../page/src/services/settings.ts) and [field guesses](../page/src/utils/fieldMapping.ts) |
 | Writing cards | [Write path](../page/src/services/mining.ts) and [word-card rules](../page/src/utils/wordCard.ts) |
+| Mining a whole episode | [Transcript](../src/event_loop/transcript.rs) on the server, [search and add](../page/src/composables/useEpisodeMining.ts), [card rules](../page/src/utils/episode.ts), [Yomitan API](../page/src/services/yomitan.ts), [AI picks](../page/src/services/aiHighlights.ts), [AI word check](../page/src/services/aiWordCheck.ts), [chat export](../page/src/services/chatExport.ts) and the [services that make them](../page/src/services/aiProviders.ts) |
 | Undo, duplicate markers and offline replay | [Mining](../page/src/composables/useMining.ts), [markers](../page/src/composables/useMined.ts) and [queue](../page/src/composables/useOfflineQueue.ts) with [draft versions](../page/src/services/drafts.ts) |
 | Bundled note templates and CSS | [Note type guide](../anki/README.md#card-style-version) |
 

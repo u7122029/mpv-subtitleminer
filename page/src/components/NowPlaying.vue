@@ -4,6 +4,8 @@
   // episode number and extension); the full name is in the tooltip.
   import { computed } from 'vue'
   import type { LoadedTrack } from '../types/server'
+  import type { SubtitleTrack } from '../types/subtitles'
+  import { trackOptionLabel } from '../utils/trackLabel'
 
   const props = defineProps<{
     /** mpv's `path` (a file path or URL), or null when nothing is loaded. */
@@ -12,7 +14,33 @@
     secondary: LoadedTrack | null
     /** The server reported its tracks (servers before v0.5.0 don't). */
     tracksKnown: boolean
+    /** Every subtitle track of the file; null if the server doesn't list them. */
+    available: LoadedTrack[] | null
   }>()
+  const emit = defineEmits<{ (e: 'choose', slot: SubtitleTrack, id: number | null): void }>()
+
+  const menus = computed(() =>
+    props.available?.length
+      ? [
+          { slot: 'primary' as const, name: 'Subtitles', current: props.primary },
+          { slot: 'secondary' as const, name: 'Secondary', current: props.secondary },
+        ]
+      : null,
+  )
+
+  function optionLabel(track: LoadedTrack, slot: SubtitleTrack): string {
+    const other = slot === 'primary' ? props.secondary : props.primary
+    const swaps = other !== null && other.id === track.id
+    return trackOptionLabel(track) + (swaps ? ' (swap)' : '')
+  }
+
+  function onChoose(event: Event, slot: SubtitleTrack, current: LoadedTrack | null) {
+    const select = event.target as HTMLSelectElement
+    const id = select.value === '' ? null : Number(select.value)
+    // Show what mpv has until it reports the change, in case it doesn't happen.
+    select.value = String(current?.id ?? '')
+    emit('choose', slot, id)
+  }
 
   // Characters kept whole at the end of a long name.
   const TAIL = 16
@@ -75,8 +103,29 @@
       <span v-else class="np-none">None loaded</span>
     </div>
 
+    <template v-if="menus">
+      <label
+        v-for="menu in menus"
+        :key="menu.slot"
+        class="np-item"
+        :title="trackLabel(menu.current)?.full ?? `No ${menu.slot} subtitle track selected`"
+      >
+        <span class="np-key">{{ menu.name }}</span>
+        <select
+          class="np-select"
+          :value="menu.current?.id ?? ''"
+          @change="onChoose($event, menu.slot, menu.current)"
+        >
+          <option value="">None</option>
+          <option v-for="track in available" :key="track.id ?? 0" :value="track.id">
+            {{ optionLabel(track, menu.slot) }}
+          </option>
+        </select>
+      </label>
+    </template>
+
     <div
-      v-if="tracksKnown"
+      v-else-if="tracksKnown"
       class="np-item"
       :title="primaryLabel?.full ?? 'No primary subtitle track selected'"
     >
@@ -92,7 +141,7 @@
       <span v-if="primaryLabel?.note" class="np-note">{{ primaryLabel.note }}</span>
     </div>
 
-    <div v-if="secondaryLabel" class="np-item" :title="secondaryLabel.full">
+    <div v-if="!menus && secondaryLabel" class="np-item" :title="secondaryLabel.full">
       <span class="np-key">Secondary</span>
       <span class="np-name">
         <span class="np-head">{{ secondaryLabel.head }}</span><span
@@ -158,6 +207,19 @@
     flex-shrink: 0;
     color: #7c8aa1;
     white-space: nowrap;
+  }
+
+  .np-select {
+    min-width: 0;
+    max-width: 24em;
+    padding: 3px 6px;
+    border: 1px solid #2f3742;
+    border-radius: 6px;
+    background: #232934;
+    color: #e9edf2;
+    font: inherit;
+    text-overflow: ellipsis;
+    cursor: pointer;
   }
 
   .np-none {

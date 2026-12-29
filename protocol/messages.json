@@ -74,11 +74,31 @@
       "message": { "request": "history", "after_id": 41, "session_id": "session-1" }
     },
     {
+      "name": "the whole subtitle track",
+      "valid": true,
+      "message": { "request": "transcript", "session_id": "session-1", "request_id": 20 }
+    },
+    {
       "name": "drag seek",
       "valid": true,
       "message": { "request": "seek", "time": 83.2, "exact": false }
     },
     { "name": "toggle pause", "valid": true, "message": { "request": "toggle_pause" } },
+    {
+      "name": "choose a subtitle track",
+      "valid": true,
+      "message": { "request": "set_track", "slot": "secondary", "id": 4 }
+    },
+    {
+      "name": "turn a subtitle track off",
+      "valid": true,
+      "message": { "request": "set_track", "slot": "primary", "id": null }
+    },
+    {
+      "name": "subtitle track without its id",
+      "valid": false,
+      "message": { "request": "set_track", "slot": "primary", "request_id": 21 }
+    },
     { "name": "clear", "valid": true, "message": { "request": "clear" } },
     {
       "name": "mining page",
@@ -137,8 +157,27 @@
       "sub_start": 7.0,
       "sub_end": 8.0,
       "track": "primary",
+      "track_id": 3,
       "style": "Default",
       "name": "Alice"
+    },
+    "transcript": {
+      "type": "transcript",
+      "request_id": 20,
+      "rows": [
+        {
+          "type": "subtitle",
+          "id": 7,
+          "subtitle": "こんにちは",
+          "sub_start": 7.0,
+          "sub_end": 8.0,
+          "track": "primary",
+          "track_id": 3,
+          "style": "Default",
+          "name": "Alice"
+        }
+      ],
+      "warning": null
     },
     "history": {
       "type": "history",
@@ -150,6 +189,7 @@
           "sub_start": 7.0,
           "sub_end": 8.0,
           "track": "primary",
+          "track_id": 3,
           "style": "Default",
           "name": "Alice"
         }
@@ -159,11 +199,35 @@
     "media_changed": { "type": "media_changed", "path": "C:/Videos/film.mkv" },
     "tracks": {
       "type": "tracks",
+      "available": [
+        {
+          "id": 3,
+          "title": "Full",
+          "lang": "ja",
+          "codec": "ass",
+          "forced": false,
+          "image": false,
+          "external": true,
+          "file": "C:/Videos/film.ja.ass"
+        },
+        {
+          "id": 4,
+          "title": "Signs",
+          "lang": "en",
+          "codec": "hdmv_pgs_subtitle",
+          "forced": true,
+          "image": true,
+          "external": false,
+          "file": null
+        }
+      ],
       "primary": {
         "id": 3,
         "title": "Full",
         "lang": "ja",
         "codec": "ass",
+        "forced": false,
+        "image": false,
         "external": true,
         "file": "C:/Videos/film.ja.ass"
       },

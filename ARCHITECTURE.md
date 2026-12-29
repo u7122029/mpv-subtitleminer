@@ -20,12 +20,16 @@ flowchart LR
 4. The page checks for duplicates, uploads media and writes through [AnkiConnect](page/src/services/ankiConnect.ts). For edits it rechecks the destination before writing. The [offline queue](page/src/composables/useOfflineQueue.ts) preserves drafts and media across reloads. A lost reply can leave the outcome unknown.
 5. [Saved settings](page/src/services/settings.ts) and [queued drafts](page/src/services/drafts.ts) each carry a version and are upgraded step by step when loaded. A release that finds settings from a newer one uses what it can and keeps a copy, which that newer release offers to restore. A draft from a newer release stays queued for review.
 
+6. [Mining an episode](page/src/composables/useEpisodeMining.ts) skips the timeline. The server [reads the whole subtitle track](src/event_loop/transcript.rs) with ffmpeg and gives its lines ids of their own, so the usual media requests work on them. The page splits the lines with the Yomitan API, drops words Anki already has and adds the rest as new notes. A run holds the same lock as other writes. It doesn't use the offline queue: cards that weren't added stay listed, and Anki's duplicate check makes trying again safe.
+
 ## Design decisions
 
 | Decision | Reason | Revisit when |
 | --- | --- | --- |
 | Keep one local Rust server per player and a self-contained Vue page. | This preserves the current installation and isolates player lifetimes. | A feature needs coordination across players that the page cannot provide. |
 | Keep Anki writes in the page. | The page already owns confirmation, field mappings, duplicate checks and offline storage. | Mining must work with every browser tab closed. |
+| Use the Yomitan API to split words and render fields. | Cards match the ones Yomitan makes, in any language it supports, without bundling a dictionary. | Setting up the API stops people from using episode mining. |
+| Keep AI optional, called from the page with the user's own key or their own llama.cpp server. | Dictionaries find set phrases for free. Judging context needs a model, which costs money and sends subtitles away, or needs a capable computer. | Small local models are good enough to be the default. |
 | Use composables and explicit dependencies first. | State ownership can be tested without a new framework dependency. | Several independent views need the same long-lived state and lifecycle. |
 | Keep bounded history and media work. | Hovering, scrubbing and long sessions should have predictable costs. | Measurements show that a particular limit hurts normal use. |
 | Respect the runtime budget. | Mining is interactive and long sessions are common. No change may measurably increase idle CPU, retained memory after a long session or the time from hover to preview. | A feature's benefit clearly outweighs a measured cost and the trade-off is recorded here. |

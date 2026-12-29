@@ -2,7 +2,7 @@
 // subtitle history, selection and playback position.
 import { reactive } from 'vue'
 import type { LoadedTrack, ServerInfo } from '../types/server'
-import type { SubtitleMessage } from '../types/subtitles'
+import type { SubtitleMessage, SubtitleTrack } from '../types/subtitles'
 import { emptySelection, pruneSelection } from '../utils/selection.ts'
 
 /** Lines kept per player. The server replays at most this many after a gap. */
@@ -16,6 +16,11 @@ export interface Playback {
   at: number
 }
 
+const emptyTracks = (): Record<SubtitleTrack, number | null> => ({
+  primary: null,
+  secondary: null,
+})
+
 function newSession() {
   return reactive({
     session: '',
@@ -24,6 +29,10 @@ function newSession() {
     primary: null as LoadedTrack | null,
     secondary: null as LoadedTrack | null,
     tracksKnown: false,
+    /** Every subtitle track of the file; null if the server doesn't list them. */
+    available: null as LoadedTrack[] | null,
+    /** The last track selected in each column, for when mpv closes the file. */
+    lastTracks: emptyTracks(),
     paused: null as boolean | null,
     messages: [] as SubtitleMessage[],
     // Newest subtitle id received in this server session, including rows since cleared
@@ -33,6 +42,18 @@ function newSession() {
   })
 }
 export type PlayerSession = ReturnType<typeof newSession>
+
+/**
+ * Whether a line is from the track its column shows now. Lines from other tracks stay
+ * stored, so switching back shows them again.
+ */
+export function onSelectedTrack(session: PlayerSession, line: SubtitleMessage): boolean {
+  if (line.trackId === null || !session.available) return true
+  const selected = session[line.track]
+  // mpv has no tracks once a file closes, but its lines can still be mined.
+  const id = selected || session.available.length ? selected?.id : session.lastTracks[line.track]
+  return id === line.trackId || (!session.available.length && id === null)
+}
 
 export interface SessionHooks {
   /** Stop media requests for the port. */
@@ -51,6 +72,10 @@ export interface PlayerSessions {
   positionOf: (port: number | undefined) => Playback | undefined
   setPosition: (port: number, playback: Omit<Playback, 'at'> | null) => void
   identify: (port: number, sessionId: string) => boolean
+  setTracks: (
+    port: number,
+    tracks: Pick<PlayerSession, 'primary' | 'secondary' | 'available'>,
+  ) => void
   changeMedia: (port: number, path: string | null) => void
   append: (port: number, line: SubtitleMessage) => void
   appendHistory: (port: number, lines: SubtitleMessage[]) => SubtitleMessage | null
@@ -99,8 +124,19 @@ export function usePlayerSessions(hooks: SessionHooks): PlayerSessions {
     session.lastId = 0
     session.path = null
     session.primary = session.secondary = null
+    session.available = null
     session.tracksKnown = false
     return true
+  }
+
+  function setTracks(
+    port: number,
+    tracks: Pick<PlayerSession, 'primary' | 'secondary' | 'available'>,
+  ) {
+    const session = sessionFor(port)
+    Object.assign(session, tracks, { tracksKnown: true })
+    session.lastTracks.primary = tracks.primary?.id ?? session.lastTracks.primary
+    session.lastTracks.secondary = tracks.secondary?.id ?? session.lastTracks.secondary
   }
 
   /** A different file starts over; the same path (a reconnect) keeps the lines. */
@@ -109,6 +145,9 @@ export function usePlayerSessions(hooks: SessionHooks): PlayerSessions {
     if (path === session.path) return
     clear(port)
     session.path = path
+    // Track ids start again in each file. Its tracks may already have been reported.
+    session.lastTracks.primary = session.primary?.id ?? null
+    session.lastTracks.secondary = session.secondary?.id ?? null
   }
 
   /** Adds a line, dropping the oldest past the window and its selection and media. */
@@ -155,6 +194,7 @@ export function usePlayerSessions(hooks: SessionHooks): PlayerSessions {
     positionOf: (port: number | undefined) => positions.get(port ?? 0),
     setPosition,
     identify,
+    setTracks,
     changeMedia,
     append,
     appendHistory,

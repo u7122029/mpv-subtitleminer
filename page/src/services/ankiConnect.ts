@@ -155,9 +155,15 @@ export async function deckNames(): Promise<string[]> {
   return invoke<string[]>('deckNames')
 }
 
+/** Create a deck, or do nothing if it exists. */
+export async function createDeck(deck: string): Promise<number> {
+  return invoke<number>('createDeck', { deck })
+}
+
 /**
  * Create a new note. Rejects duplicates (no allowDuplicate) so Anki's own
  * duplicate detection applies.
+ * @param duplicateDeck Only look for duplicates in this deck and its subdecks
  * @returns The new note ID
  */
 export async function addNote(
@@ -165,9 +171,19 @@ export async function addNote(
   modelName: string,
   fields: Record<string, string>,
   tags: string[],
+  duplicateDeck?: string,
 ): Promise<number> {
+  const options: JsonObject = duplicateDeck
+    ? {
+        options: {
+          allowDuplicate: false,
+          duplicateScope: 'deck',
+          duplicateScopeOptions: { deckName: duplicateDeck, checkChildren: true },
+        },
+      }
+    : {}
   return invoke<number>('addNote', {
-    note: { deckName, modelName, fields, tags },
+    note: { deckName, modelName, fields, tags, ...options },
   })
 }
 
@@ -292,6 +308,37 @@ function scopeQuery(modelName?: string, deck?: string): string {
   if (modelName) parts.push(`"note:${escapeSearch(modelName)}"`)
   if (deck) parts.push(`"deck:${escapeSearch(deck)}"`)
   return parts.join(' ')
+}
+
+const plainValue = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;|\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+/** Which of `values` are the whole content of `field` on some note (in `deck`, if given). */
+export async function existingValues(
+  modelName: string,
+  deck: string,
+  field: string,
+  values: readonly string[],
+  signal?: AbortSignal,
+): Promise<Set<string>> {
+  const existing = new Set<string>()
+  const html = (value: string) =>
+    value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  for (let i = 0; i < values.length; i += 40) {
+    const batch = values.slice(i, i + 40)
+    const terms = batch.map((value) => `"${escapeSearch(field)}:${escapeSearch(html(value))}"`)
+    const ids = await findNotes(`${scopeQuery(modelName, deck)} (${terms.join(' or ')})`, signal)
+    const found = new Set<string>()
+    for (let j = 0; j < ids.length; j += 50)
+      for (const note of await getNotesInfo(ids.slice(j, j + 50), signal))
+        found.add(plainValue(note.fields?.[field]?.value ?? ''))
+    for (const value of batch) if (found.has(plainValue(html(value)))) existing.add(value)
+  }
+  return existing
 }
 
 /** Fetch candidates in batches, then let the caller verify exact field text. */

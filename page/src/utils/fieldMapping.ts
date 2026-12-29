@@ -94,6 +94,9 @@ export const sentenceFieldGuesses: Record<SentenceFieldKey, string[]> = {
   metadataField: ['Source', 'Metadata'],
 }
 
+/** Where a sentence card can hold an explanation of the sentence. */
+export const explanationFieldGuesses = ['Notes', 'Explanation', 'Note', 'Comment', 'Hint']
+
 const normalizeFieldName = (name: string) => name.toLowerCase().replace(/[\s_-]/g, '')
 
 /** The first candidate present in `fields`, or ''. */

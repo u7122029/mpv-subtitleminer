@@ -67,6 +67,20 @@ export const defaultSettings: Settings = {
     audioAdvancedArgs: '',
     audioAdvancedExtension: '',
   },
+  episode: {
+    deckMode: 'new',
+    deck: '',
+    newMeans: 'any-deck',
+    review: true,
+    expressions: true,
+    media: true,
+    ai: false,
+    aiCheck: false,
+    aiProvider: 'chat',
+    aiLocalUrl: 'http://127.0.0.1:9931',
+    aiLocalModel: '',
+    explanationField: '',
+  },
 }
 
 /**
@@ -159,6 +173,7 @@ export function parseSettings(
       display: section(defaultSettings.display, record.display),
       media: section(defaultSettings.media, record.media),
       cardStyle: section(defaultSettings.cardStyle, record.cardStyle),
+      episode: section(defaultSettings.episode, record.episode),
     }),
   }
 }
@@ -237,6 +252,7 @@ export function cloneSettings(s: Settings): Settings {
     media: { ...s.media },
     cardStyle: { ...s.cardStyle },
     display: { ...s.display },
+    episode: { ...s.episode },
   }
 }
 

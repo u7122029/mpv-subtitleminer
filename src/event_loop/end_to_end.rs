@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::client::{ClientJobs, handle_request};
 use super::scheduler::{Priority, SharedPriority};
-use super::{SharedState, player, test_state_with};
+use super::{SharedState, SubtitleTrack, player, test_state, test_state_with};
 use crate::mpv_commands::CommandQueue;
 use crate::testing::{FRAME, FakeMpv, dialogue, fake_encoder, line};
 
@@ -102,6 +102,52 @@ async fn subtitles_from_mpv_become_lines_and_frames_come_from_the_player() {
 }
 
 #[tokio::test]
+async fn lines_belong_to_the_track_mpv_names_even_before_the_switch_is_reported() {
+    let commands = Arc::new(CommandQueue::new());
+    let state = test_state(commands.clone());
+    let (stream, mpv) = FakeMpv::connect();
+    let (tx, _rx) = broadcast::channel(64);
+    tokio::spawn(player::handle_mpv(
+        stream,
+        state.clone(),
+        tx,
+        commands.clone(),
+    ));
+    mpv.property(3, json!("film.mkv")).await;
+    mpv.property(10, json!({"id": 5})).await;
+    mpv.property(
+        12,
+        json!([{"id": 1, "type": "sub"}, {"id": 1, "type": "audio"}]),
+    )
+    .await;
+    until(async || state.player.tracks.read().await.available.len() == 1).await;
+
+    // Paused, the new track's text comes before the report of the change from 5 to 1.
+    mpv.set_track_id("current-tracks/sub/id", 1);
+    mpv.show(&[dialogue(1.0, 2.0, "Hello")]).await;
+    until(async || !state.history.read().await.is_empty()).await;
+    assert_eq!(state.history.read().await[&1].track_id, Some(1));
+
+    // Without an answer, the last reported track stands. The slots don't mix.
+    mpv.property(11, json!({"id": 4})).await;
+    mpv.property(2, json!(dialogue(1.0, 2.0, "Hallo"))).await;
+    until(async || state.history.read().await.len() == 2).await;
+    let line = state.history.read().await[&2].clone();
+    assert_eq!(
+        (line.track, line.track_id),
+        (SubtitleTrack::Secondary, Some(4))
+    );
+
+    let mut jobs = ClientJobs::default();
+    let choose = r#"{"request":"set_track","slot":"primary","id":null}"#;
+    request(&state, &mut jobs, choose).await;
+    assert_eq!(
+        mpv.command("script-message").await["command"],
+        json!(["script-message", "subtitleminer-set-track", "primary", "no"])
+    );
+}
+
+#[tokio::test]
 async fn sends_start_before_queued_prefetches_with_a_real_encoder_process() {
     let log = crate::media::TempFile::new("encoder-log", "txt");
     let state = test_state_with(
@@ -138,4 +184,46 @@ async fn sends_start_before_queued_prefetches_with_a_real_encoder_process() {
         order.lines().collect::<Vec<_>>(),
         ["1.000", "3.000", "2.000"]
     );
+}
+
+#[tokio::test]
+async fn a_transcript_covers_unplayed_lines_and_their_media_can_be_requested() {
+    let commands = Arc::new(CommandQueue::new());
+    let state = test_state_with(commands.clone(), fake_encoder(Duration::ZERO, None));
+    let (stream, mpv) = FakeMpv::connect();
+    let (tx, _rx) = broadcast::channel(64);
+    tokio::spawn(player::handle_mpv(stream, state.clone(), tx, commands));
+    mpv.property(3, json!("film.mkv")).await;
+    mpv.property(5, json!(0.5)).await;
+    mpv.property(
+        10,
+        json!({"id": 1, "codec": "ass", "ff-index": 2, "external": false}),
+    )
+    .await;
+    until(async || state.player.sources.read().await.primary.is_some()).await;
+
+    let mut jobs = ClientJobs::default();
+    request(
+        &state,
+        &mut jobs,
+        r#"{"request":"transcript","request_id":20}"#,
+    )
+    .await;
+    let reply = jobs.set.join_next().await.unwrap().unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(
+        (&reply["type"], &reply["request_id"]),
+        (&json!("transcript"), &json!(20))
+    );
+    assert_eq!(reply["rows"][0]["subtitle"], "line from 0:2");
+    assert_eq!(reply["rows"][0]["sub_start"], 1.5);
+    // Nothing was played, so the timeline stays empty.
+    assert!(state.history.read().await.is_empty());
+
+    let id = &reply["rows"][1]["id"];
+    let audio = format!(
+        r#"{{"request":"audio","id":{id},"offset_start":0,"request_id":21,"binary":true}}"#
+    );
+    request(&state, &mut jobs, &audio).await;
+    assert_eq!(replies(&mut jobs, 1).await[&21], b"fake 3.500");
 }
