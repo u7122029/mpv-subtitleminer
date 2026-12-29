@@ -34,7 +34,7 @@ If the page opens, start with **Settings → Connection**. Check the video name,
 
 **No rows appear.** Play across a subtitle boundary. Confirm that mpv has selected a text track, then check the page’s style and name filters. Try a local video with a known text subtitle file. The server receives lines as they play. It cannot read text baked into the video picture.
 
-**Missing translation.** Check the secondary track name and whether the secondary column is visible on the page. **Ctrl+e** controls display in the player. If automatic selection chose a signs track, choose the dialogue track in mpv and check the [language preferences](subtitle-configuration.md).
+**Missing translation.** Check the secondary track name and whether the secondary column is visible on the page. **Ctrl+e** controls display in the player. A signs or songs track is empty during dialogue. If one is selected, choose the dialogue track from the **Secondary** menu on the page and check the [language preferences](subtitle-configuration.md).
 
 **Wrong translation on the card.** Click the intended secondary lines manually. Check the secondary field mapping if the translation appears on the timeline but never reaches Anki.
 

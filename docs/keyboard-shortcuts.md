@@ -7,6 +7,8 @@ The active window determines which shortcuts work. Press **Ctrl+o** while mpv ha
 | mpv | <kbd>Ctrl+o</kbd> | Open the page for this player |
 | mpv | <kbd>Ctrl+m</kbd> | Send the current primary line and its matching translation to a word card |
 | mpv | <kbd>Ctrl+e</kbd> | Toggle the secondary subtitles on the video |
+| mpv | <kbd>j</kbd> / <kbd>J</kbd> | Step the main subtitle forwards or backwards through every track |
+| mpv | <kbd>g</kbd> then <kbd>s</kbd> / <kbd>S</kbd> | Choose the main / secondary subtitle from a list |
 | mpv | <kbd>Ctrl+a</kbd> | Stop a running server or start a stopped one |
 | Timeline | <kbd>Space</kbd> | Play or pause outside Settings and text fields |
 | Timeline | <kbd>Esc</kbd> | Deselect the subtitle lines |

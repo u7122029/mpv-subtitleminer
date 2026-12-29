@@ -463,17 +463,23 @@ local function track_matches(track, langs)
   return false
 end
 
--- Best text subtitle track for `langs`, preferring full dialogue tracks over
--- forced / "Signs & Songs" ones. `exclude_id` is skipped.
+-- Lower for forced / "Signs & Songs" tracks, which have no text during dialogue.
+local function dialogue_score(track)
+  local title = (track.title or ""):lower()
+  local score = 0
+  if track.forced then score = score - 2 end
+  if title:find("sign", 1, true) or title:find("song", 1, true) then score = score - 2 end
+  return score
+end
+
+-- Best text subtitle track for `langs`, preferring full dialogue tracks.
+-- `exclude_id` is skipped.
 local function find_sub_track(tracks, langs, exclude_id)
   local best, best_score
   for _, track in ipairs(tracks) do
     if track.type == "sub" and not track.image and track.id ~= exclude_id
         and track_matches(track, langs) then
-      local title = (track.title or ""):lower()
-      local score = 0
-      if track.forced then score = score - 2 end
-      if title:find("sign", 1, true) or title:find("song", 1, true) then score = score - 2 end
+      local score = dialogue_score(track)
       if not best or score > best_score then
         best, best_score = track, score
       end
@@ -495,6 +501,20 @@ local function describe(track)
   return "#" .. track.id .. " " .. (track.title or track.lang or "")
 end
 
+-- The secondary track this script selected last, to tell it from one chosen by hand.
+local auto_secondary_id
+-- The secondary track while the shortcuts show it as the main one (see cycle_sub).
+local lent_secondary_id
+-- Whether the translation starts hidden is only decided once, so Ctrl+e isn't undone.
+local visibility_decided = false
+
+local function decide_visibility()
+  if not visibility_decided then
+    visibility_decided = true
+    mp.set_property_native("secondary-sub-visibility", opts.show_secondary_sub)
+  end
+end
+
 local function auto_select_subtitles()
   if not opts.auto_secondary_sub then
     return
@@ -513,18 +533,35 @@ local function auto_select_subtitles()
     end
   end
 
-  -- Secondary: only fill it in if nothing is set (respects manual choices and
-  -- watch-later resumes).
+  -- Secondary: fill it in if nothing is set, or choose again if the current one was chosen
+  -- here: the best track may have been the main subtitle until the study language was added.
+  -- Tracks chosen by hand and watch-later resumes are kept.
   local secondary_sid = mp.get_property_native("secondary-sid")
-  if type(secondary_sid) ~= "number" then
-    local secondary = find_sub_track(tracks, secondary_langs, sid)
-    if secondary then
-      mp.set_property_native("secondary-sid", secondary.id)
-      mp.set_property_native("secondary-sub-visibility", opts.show_secondary_sub)
-      mp.msg.info("Secondary subtitle: " .. describe(secondary)
-        .. (opts.show_secondary_sub and "" or " (hidden)"))
-    end
+  local is_set = type(secondary_sid) == "number"
+  if is_set and secondary_sid ~= auto_secondary_id then
+    return
   end
+  local secondary = find_sub_track(tracks, secondary_langs, sid)
+  local main = type(sid) == "number" and find_track_by_id(tracks, sid) or nil
+  if secondary and main and track_matches(main, secondary_langs)
+      and dialogue_score(secondary) < dialogue_score(main) then
+    -- The full translation is the main subtitle; its signs track would look empty.
+    secondary = nil
+  end
+  if not secondary then
+    if is_set then
+      mp.set_property_native("secondary-sid", false)
+    end
+    return
+  end
+  auto_secondary_id = secondary.id
+  if secondary.id == secondary_sid then
+    return
+  end
+  mp.set_property_native("secondary-sid", secondary.id)
+  decide_visibility()
+  mp.msg.info("Secondary subtitle: " .. describe(secondary)
+    .. (mp.get_property_native("secondary-sub-visibility") and "" or " (hidden)"))
 end
 
 -- Re-check whenever a subtitle track is added after the file opened (e.g. a
@@ -542,6 +579,7 @@ local function count_sub_tracks(tracks)
 end
 
 mp.register_event("file-loaded", function()
+  lent_secondary_id = nil
   sub_track_count = count_sub_tracks(mp.get_property_native("track-list"))
   auto_select_subtitles()
 end)
@@ -552,6 +590,177 @@ mp.observe_property("track-list", "native", function(_, tracks)
   sub_track_count = n
   if added and mp.get_property_native("time-pos") ~= nil then
     auto_select_subtitles()
+  end
+end)
+
+-- ── Choosing subtitle tracks ────────────────────────────────────────────────
+-- mpv can't use one track as both the main and the secondary subtitle. Its own shortcuts
+-- skip a track in the other slot, or fail, so a hidden secondary makes it look missing.
+-- These make every track reachable, and serve the page's track menus.
+
+local SLOTS = {
+  primary = { property = "sid", other = "secondary-sid", label = "Subtitles" },
+  secondary = { property = "secondary-sid", other = "sid", label = "Secondary subtitles" },
+}
+
+local function track_id(property)
+  local id = mp.get_property_native(property)
+  return type(id) == "number" and id or nil
+end
+
+local function sub_tracks()
+  local subs = {}
+  for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+    if track.type == "sub" then table.insert(subs, track) end
+  end
+  return subs
+end
+
+local function show_track(slot, id)
+  local track = id and find_track_by_id(sub_tracks(), id)
+  local text = slot.label .. ": " .. (track and describe(track) or "none")
+  if track and slot == SLOTS.secondary and not mp.get_property_native("secondary-sub-visibility") then
+    text = text .. " (hidden)"
+  end
+  mp.osd_message(text, 2)
+end
+
+-- Selects track `id` (nil for none) in a slot. If the other slot has it, they swap.
+local function set_sub_track(slot, id)
+  if id and not find_track_by_id(sub_tracks(), id) then
+    return
+  end
+  local before = track_id(slot.property)
+  if before ~= id then
+    local swap = id and track_id(slot.other) == id
+    if swap then
+      mp.set_property_native(slot.other, false)
+    end
+    mp.set_property_native(slot.property, id or false)
+    if swap and before then
+      mp.set_property_native(slot.other, before)
+    end
+    if track_id("secondary-sid") then
+      decide_visibility()
+    end
+  end
+  -- Chosen by hand from now on, so adding a file doesn't replace it.
+  auto_secondary_id = nil
+  lent_secondary_id = nil
+  show_track(slot, id)
+end
+
+-- Steps the main subtitle through every track and "none". The secondary track is lent to
+-- the main slot when its turn comes, and goes back once the main slot moves on.
+local function cycle_sub(step)
+  local tracks = sub_tracks()
+  if #tracks == 0 then
+    mp.osd_message("No subtitle tracks", 2)
+    return
+  end
+  local position = 0
+  local sid = track_id("sid")
+  for i, track in ipairs(tracks) do
+    if track.id == sid then position = i end
+  end
+  local track = tracks[(position + step) % (#tracks + 1)]
+  local id = track and track.id
+  local secondary = track_id("secondary-sid")
+  if id and id == secondary then
+    mp.set_property_native("secondary-sid", false)
+    mp.set_property_native("sid", id)
+    lent_secondary_id = id
+  else
+    mp.set_property_native("sid", id or false)
+    if lent_secondary_id and not secondary then
+      mp.set_property_native("secondary-sid", lent_secondary_id)
+    end
+    lent_secondary_id = nil
+  end
+  show_track(SLOTS.primary, id)
+end
+
+-- From the page: a slot's name, and a track id or "no".
+mp.register_script_message("subtitleminer-set-track", function(name, id)
+  if SLOTS[name] then
+    set_sub_track(SLOTS[name], tonumber(id))
+  end
+end)
+
+-- Named differently from mpv's commands but on its default keys. Keys set in input.conf win.
+mp.add_key_binding("j", "cycle-sub", function() cycle_sub(1) end, { repeatable = true })
+mp.add_key_binding("J", "cycle-sub-down", function() cycle_sub(-1) end, { repeatable = true })
+
+local has_input, input = pcall(require, "mp.input")
+local has_menu = has_input and type(input) == "table" and input.select ~= nil
+
+local function open_track_menu(slot)
+  local tracks = sub_tracks()
+  if #tracks == 0 then
+    mp.osd_message("No subtitle tracks", 2)
+    return
+  end
+  local current, other = track_id(slot.property), track_id(slot.other)
+  local items, default = { "None" }, 1
+  for i, track in ipairs(tracks) do
+    local item = "#" .. track.id .. " " .. (track.title or track.lang or "Untitled")
+    if track.title and track.lang then item = item .. " (" .. track.lang .. ")" end
+    if track.id == other then
+      item = item .. (slot == SLOTS.primary and " [secondary now]" or " [main now]")
+    end
+    items[i + 1] = item
+    if track.id == current then default = i + 1 end
+  end
+  input.select({
+    prompt = slot.label .. ":",
+    items = items,
+    default_item = default,
+    submit = function(i)
+      set_sub_track(slot, i > 1 and tracks[i - 1].id or nil)
+    end,
+  })
+end
+
+if has_menu then
+  mp.add_key_binding("g-s", "select-sub", function() open_track_menu(SLOTS.primary) end)
+  mp.add_key_binding("g-S", "select-secondary-sub", function() open_track_menu(SLOTS.secondary) end)
+end
+
+-- The subtitle button in mpv's on-screen controls, unless its clicks were customised.
+local function set_up_osc_button()
+  local own = mp.command_native({ "expand-path", "~~/script-opts/osc.conf" })
+  local file = io.open(own, "r")
+  local conf = file and file:read("*a") or ""
+  if file then file:close() end
+  local script_opts = mp.get_property_native("script-opts") or {}
+  local function set(button, command)
+    local key = "sub_track_mbtn_" .. button .. "_command"
+    if not conf:find(key, 1, true) and not script_opts["osc-" .. key] then
+      mp.commandv("change-list", "script-opts", "append", "osc-" .. key .. "=" .. command)
+    end
+  end
+  local prefix = "script-binding " .. mp.get_script_name() .. "/"
+  set("left", prefix .. "cycle-sub")
+  set("mid", prefix .. "cycle-sub-down")
+  if has_menu then
+    set("right", prefix .. "select-sub; script-message-to osc osc-hide")
+  end
+end
+
+set_up_osc_button()
+
+-- Anything else that asks for a track the other slot has, such as mpv's right-click menu:
+-- mpv refuses and only its error message says which track was wanted.
+mp.enable_messages("error")
+mp.register_event("log-message", function(event)
+  local id = tonumber(event.text:match("^Track (%d+) is already selected"))
+  if not id or (mp.get_property("lavfi-complex") or "") ~= "" then
+    return
+  end
+  if track_id("secondary-sid") == id then
+    set_sub_track(SLOTS.primary, id)
+  elseif track_id("sid") == id then
+    set_sub_track(SLOTS.secondary, id)
   end
 end)
 
