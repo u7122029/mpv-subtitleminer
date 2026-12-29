@@ -1,9 +1,13 @@
-/** A selected subtitle track, from the server's `tracks` message (mpv's current-tracks). */
+/** A subtitle track, from the server's `tracks` message. */
 export interface LoadedTrack {
   id: number | null
   title: string | null
   lang: string | null
   codec: string | null
+  /** Marked for signs, songs or foreign speech only, so mostly empty. */
+  forced: boolean
+  /** Pictures of text: shown in mpv, but with no lines to read. */
+  image: boolean
   /** Loaded from a separate file (then `file` is its path or URL) rather than the video. */
   external: boolean
   file: string | null

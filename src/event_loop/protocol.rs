@@ -6,9 +6,10 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::history::Subtitle;
+use super::history::{Subtitle, SubtitleTrack};
 use super::player::{Playback, Tracks};
 use super::scheduler::Priority;
+use super::transcript::Transcript;
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -47,6 +48,9 @@ pub(super) enum ProtocolRequest {
     History {
         after_id: Option<u64>,
     },
+    /// Every line of the selected subtitle tracks, read from the file rather than as they
+    /// play. The lines can then be used in media requests like any others.
+    Transcript,
     /// Scrubbing the playhead on the timeline's ruler. `exact` is false while dragging
     /// (keyframe seeks keep up with the pointer) and true on release.
     Seek {
@@ -55,6 +59,13 @@ pub(super) enum ProtocolRequest {
     },
     /// The page's play/pause button and space-bar hotkey.
     TogglePause,
+    /// Select a subtitle track, or none if `id` is null. Choosing the other slot's track
+    /// swaps the two. The mpv script does it, and the change comes back as `tracks`.
+    SetTrack {
+        slot: SubtitleTrack,
+        #[serde(deserialize_with = "Option::deserialize")]
+        id: Option<i64>,
+    },
     /// Abandon a media request (by its request_id), e.g. a prefetch for a selection that
     /// has since changed. No reply is sent for the cancelled request.
     Cancel {
@@ -87,8 +98,10 @@ impl ProtocolRequest {
             Self::AudioRange { .. } => "audio_range",
             Self::Clear => "clear",
             Self::History { .. } => "history",
+            Self::Transcript => "transcript",
             Self::Seek { .. } => "seek",
             Self::TogglePause => "toggle_pause",
+            Self::SetTrack { .. } => "set_track",
             Self::Cancel { .. } => "cancel",
             Self::Prioritize { .. } => "prioritize",
             Self::FocusAnki => "focus_anki",
@@ -145,7 +158,7 @@ pub(super) fn subtitle(sub: &Subtitle) -> Value {
     json!({
         "type": "subtitle", "id": sub.id, "subtitle": sub.text,
         "sub_start": sub.sub_start, "sub_end": sub.sub_end,
-        "track": sub.track.as_str(), "style": sub.style, "name": sub.name,
+        "track": sub.track.as_str(), "track_id": sub.track_id, "style": sub.style, "name": sub.name,
     })
 }
 
@@ -154,12 +167,23 @@ pub(super) fn history(rows: &[Subtitle], truncated: bool) -> Value {
     json!({"type": "history", "rows": rows, "truncated": truncated})
 }
 
+pub(super) fn transcript(request_id: &Value, transcript: &Transcript) -> Value {
+    let rows: Vec<_> = transcript.rows.iter().map(subtitle).collect();
+    json!({
+        "type": "transcript", "request_id": request_id,
+        "rows": rows, "warning": transcript.warning,
+    })
+}
+
 pub(super) fn media_changed(path: &str) -> Value {
     json!({"type": "media_changed", "path": path})
 }
 
 pub(super) fn tracks(tracks: &Tracks) -> Value {
-    json!({"type": "tracks", "primary": tracks.primary, "secondary": tracks.secondary})
+    json!({
+        "type": "tracks", "available": tracks.available,
+        "primary": tracks.primary, "secondary": tracks.secondary,
+    })
 }
 
 pub(super) fn playback(p: &Playback) -> Value {
@@ -233,7 +257,13 @@ mod tests {
         sub.text = "こんにちは".into();
         sub.style = "Default".into();
         sub.name = "Alice".into();
+        sub.track_id = Some(3);
         assert_eq!(subtitle(&sub), expect("subtitle"));
+        let read = Transcript {
+            rows: vec![sub.clone()],
+            warning: None,
+        };
+        assert_eq!(transcript(&json!(20), &read), expect("transcript"));
         assert_eq!(history(&[sub], true), expect("history"));
         assert_eq!(media_changed("C:/Videos/film.mkv"), expect("media_changed"));
         assert_eq!(lagged(3, false), expect("lagged"));

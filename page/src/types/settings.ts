@@ -76,6 +76,34 @@ export interface DisplaySettings {
   primaryColumnFraction: number
 }
 
+/** Who gives the AI help. `local` is a llama.cpp server; `chat` is copied and pasted by hand. */
+export type AiProvider = 'anthropic' | 'openai' | 'xai' | 'local' | 'chat'
+
+/** Mining all of a video's subtitles at once. Uses the word and sentence note types. */
+export interface EpisodeSettings {
+  /** Put cards in a deck named after the video, or always in `deck`. */
+  deckMode: 'new' | 'existing'
+  deck: string
+  /** A word is new if no note has it, or if no note in the destination deck does. */
+  newMeans: 'any-deck' | 'this-deck'
+  /** Show what was found before making cards. Off adds everything straight away. */
+  review: boolean
+  expressions: boolean
+  /** Dialogue audio and screenshots, in the fields mapped for each note type. */
+  media: boolean
+  /** Have AI pick lines worth studying for their context. */
+  ai: boolean
+  /** Have AI look for words that were matched wrongly. */
+  aiCheck: boolean
+  aiProvider: AiProvider
+  /** Address of the llama.cpp server. */
+  aiLocalUrl: string
+  /** Which of the llama.cpp server's models to use. Empty = the one it has loaded. */
+  aiLocalModel: string
+  /** Sentence note type field for AI explanations. Empty = guess by name. */
+  explanationField: string
+}
+
 export interface CardStyle {
   accent: string
   fontSize: number
@@ -87,6 +115,7 @@ export interface Settings {
   connection: ConnectionSettings
   media: MediaSettings
   display: DisplaySettings
+  episode: EpisodeSettings
 }
 
 export type SettingsTab = 'connection' | 'word' | 'sentence' | 'display' | 'media'

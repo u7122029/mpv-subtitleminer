@@ -14,7 +14,8 @@ pub(super) const PAGE_WINDOW: usize = 200;
 /// Recently seen line identities remembered for de-duplication.
 const RECENT_LIMIT: usize = 512;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SubtitleTrack {
     Primary,
     Secondary,
@@ -38,6 +39,8 @@ pub struct Subtitle {
     pub media_path: String,
     pub aid: i64,
     pub track: SubtitleTrack,
+    /// mpv's id of the subtitle track the line came from; None in a transcript.
+    pub track_id: Option<i64>,
     /// ASS Style field; empty for non-ASS tracks (mpv reports SRT as `Default`).
     pub style: String,
     /// ASS Name/Actor field; empty when unset or for non-ASS tracks.

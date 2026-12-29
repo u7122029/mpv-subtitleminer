@@ -80,7 +80,7 @@ export function useMined(
   }
   function schedule(delay = 350) {
     clearTimeout(timer)
-    if (visible.value && !controller.signal.aborted) timer = setTimeout(scan, delay)
+    if (visible.value && !controller.signal.aborted) timer = setTimeout(() => void scan(), delay)
   }
   async function scan() {
     if (running || !visible.value) return

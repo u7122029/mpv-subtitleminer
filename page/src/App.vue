@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import TargetCardPicker from './components/TargetCardPicker.vue'
   import CardExamples from './components/CardExamples.vue'
+  import EpisodePage from './components/EpisodePage.vue'
   import NowPlaying from './components/NowPlaying.vue'
   import SettingsPage from './components/SettingsPage.vue'
   import SubtitleTimeline from './components/SubtitleTimeline.vue'
@@ -21,9 +22,14 @@
   } from './composables/useMediaStore'
   import type { MediaPriority } from './composables/useMediaRequests'
   import { useAnkiModels } from './composables/useAnkiModels'
-  import { usePlayerSessions } from './composables/usePlayerSessions'
+  import { useEpisodeMining } from './composables/useEpisodeMining'
+  import { onSelectedTrack, usePlayerSessions } from './composables/usePlayerSessions'
   import { useSelection } from './composables/useSelection'
   import { useSubtitleFilter } from './composables/useSubtitleFilter'
+  import { useTranscripts } from './composables/useTranscripts'
+  import { findHighlights } from './services/aiHighlights'
+  import { aiService } from './services/aiProviders'
+  import { checkWords } from './services/aiWordCheck'
   import * as anki from './services/ankiConnect'
   import {
     DestinationConflict,
@@ -37,6 +43,7 @@
   } from './services/mining'
   import { installSubminerNoteTypes } from './services/noteTypes'
   import { loadSettings, storeSettings, wordCardReady } from './services/settings'
+  import { yomitan } from './services/yomitan'
   import {
     compareVersions,
     fetchLatestRelease,
@@ -51,7 +58,7 @@
     Settings,
     SettingsTab,
   } from './types/settings'
-  import type { EncodedMedia, SubtitleMessage } from './types/subtitles'
+  import type { EncodedMedia, SubtitleMessage, SubtitleTrack } from './types/subtitles'
   import { deleteExample } from './utils/cardExamples'
   import { guessField, wordFieldGuesses } from './utils/fieldMapping'
   import { matchingTranslations, sortByTime } from './utils/selection'
@@ -59,6 +66,7 @@
     asNumber,
     asString,
     parseLoadedTrack,
+    parseAvailableTracks,
     parseSubtitleMessage,
   } from './utils/serverMessages'
   import { applyCleanRegex, titleFromMediaPath as titleFromPath } from './utils/text'
@@ -308,6 +316,8 @@
   })
   const loadingMedia = mediaStore.loading
 
+  const transcripts = useTranscripts((payload, port) => ws.send(payload, port))
+
   // ── Players ───────────────────────────────────────────────────────────────────────────
   const sessions = usePlayerSessions({
     cancelRequests: (port, reason) => mediaStore.cancel(reason, port),
@@ -354,8 +364,11 @@
   }
 
   // ── Timeline lines, filter and selection ──────────────────────────────────────────────
-  const filter = useSubtitleFilter(messages)
-  const visibleMessages = computed(() => messages.value.filter(filter.isVisible))
+  const trackMessages = computed(() =>
+    messages.value.filter((line) => onSelectedTrack(active.value, line)),
+  )
+  const filter = useSubtitleFilter(trackMessages)
+  const visibleMessages = computed(() => trackMessages.value.filter(filter.isVisible))
   const primaryMessages = computed(() =>
     visibleMessages.value.filter((m) => m.track === 'primary').sort(sortByTime),
   )
@@ -392,7 +405,7 @@
   // Escape deselects everything, unless something else uses the key (settings, menus)
   // or the focus is in a text field.
   function onSelectionKeydown(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.defaultPrevented || showSettings.value) return
+    if (e.key !== 'Escape' || e.defaultPrevented || showSettings.value || showEpisode.value) return
     const el = e.target
     if (el instanceof HTMLElement && el.closest('input, textarea, select, [contenteditable]')) {
       return
@@ -522,11 +535,16 @@
     sendToPort({ request: 'toggle_pause' }, activePort.value)
   }
 
+  function chooseTrack(slot: SubtitleTrack, id: number | null) {
+    if (activePort.value === undefined) return
+    sendToPort({ request: 'set_track', slot, id }, activePort.value)
+  }
+
   // Space toggles play/pause, except while typing or with the settings page open.
   // preventDefault also stops the page scrolling and a focused button being "clicked".
   function onPlayPauseKeydown(e: KeyboardEvent) {
     if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
-    if (showSettings.value || playbackPaused.value === null) return
+    if (showSettings.value || showEpisode.value || playbackPaused.value === null) return
     const el = e.target as HTMLElement | null
     if (el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))
       return
@@ -556,9 +574,11 @@
       return
     }
     if (type === 'tracks') {
-      source.primary = parseLoadedTrack(d.primary)
-      source.secondary = parseLoadedTrack(d.secondary)
-      source.tracksKnown = true
+      sessions.setTracks(port, {
+        primary: parseLoadedTrack(d.primary),
+        secondary: parseLoadedTrack(d.secondary),
+        available: parseAvailableTracks(d.available),
+      })
       return
     }
     if (type === 'server_info') {
@@ -627,7 +647,8 @@
       const now = performance.now()
       if (now - lastCommandErrorAt < 3000) return
       lastCommandErrorAt = now
-      const action = request === 'seek' ? 'seek' : 'play/pause'
+      const action =
+        request === 'seek' ? 'seek' : request === 'set_track' ? 'track change' : 'play/pause'
       toast.error(`mpv didn't get the ${action} (${asString(d.error) ?? 'unknown error'})`)
       return
     }
@@ -643,9 +664,10 @@
       type === 'thumbnail' ||
       type === 'audio' ||
       type === 'audio_range' ||
+      type === 'transcript' ||
       type === 'media_error'
     ) {
-      mediaStore.receive(d, port)
+      if (!transcripts.receive(d, port)) mediaStore.receive(d, port)
     }
   }
 
@@ -689,7 +711,11 @@
   watch(
     ws.connectedPorts,
     (ports, previous) => {
-      for (const port of previous) if (!ports.includes(port)) sessions.disconnected(port)
+      for (const port of previous)
+        if (!ports.includes(port)) {
+          sessions.disconnected(port)
+          transcripts.cancel(port, 'mpv disconnected.')
+        }
       if (activePort.value === undefined || !ports.includes(activePort.value))
         activePortPinned = false
       activePort.value = pickActivePort(ports, activePort.value, pagePort.value, activePortPinned)
@@ -711,6 +737,18 @@
     await anki.openNoteInBrowser(noteId)
     const port = activePort.value
     if (port !== undefined) ws.send({ request: 'focus_anki' }, port)
+  }
+
+  async function browseNotes(noteIds: number[]) {
+    try {
+      await anki.guiBrowse(`nid:${noteIds.join(',')}`)
+      const port = activePort.value
+      if (port !== undefined) ws.send({ request: 'focus_anki' }, port)
+    } catch (err) {
+      toast.error(
+        `Couldn't open Anki's browser: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 
   // Same, from the "Browse" action of the mined-card toast (errors become a toast).
@@ -761,7 +799,11 @@
     anki,
     toast,
     {
-      busy: () => syncing.value || installingNoteTypes.value || deletingExample.value !== null,
+      busy: () =>
+        syncing.value ||
+        installingNoteTypes.value ||
+        deletingExample.value !== null ||
+        episode.phase.value === 'adding',
       changed: (note) => mined.changed(note),
       selection: () => [selection.selectedPrimary.value, selection.selectedSecondary.value],
       generation: selection.generation,
@@ -873,7 +915,8 @@
       syncing.value ||
       installingNoteTypes.value ||
       sendingToAnki.value ||
-      deletingExample.value !== null,
+      deletingExample.value !== null ||
+      episode.phase.value === 'adding',
   )
   async function deleteTargetExample(index: number) {
     const guard = wordSnapshot()
@@ -1471,6 +1514,73 @@
     return mediaStore.load(mediaSpec(msg, type, end, preview), priority)
   }
 
+  // ── Mining a whole episode ────────────────────────────────────────────────────────────
+  const showEpisode = ref(false)
+  const episode = useEpisodeMining({
+    anki: {
+      existingValues: anki.existingValues,
+      createDeck: anki.createDeck,
+      storeMedia: anki.storeMediaFile,
+      addNote: anki.addNote,
+    },
+    yomitan,
+    highlights: async (lines, explainIn, signal, onProgress) =>
+      findHighlights(lines, aiService(settings.value.episode), explainIn, signal, onProgress),
+    checkWords: async (words, explainIn, signal, onProgress) =>
+      checkWords(words, aiService(settings.value.episode), explainIn, signal, onProgress),
+    transcript: (signal) => {
+      const port = activePort.value
+      if (port === undefined) throw new Error('Not connected to mpv.')
+      return transcripts.request(port, active.value.session, signal)
+    },
+    source: () => ({
+      title: mediaPath.value ? titleFromMediaPath(mediaPath.value) : '',
+      metadata: buildMetadataValue(),
+      translationLanguage: secondaryTrack.value?.lang ?? '',
+    }),
+    settings: () => settings.value,
+    fieldsFor: ankiModels.fieldsFor,
+    isVisible: filter.isVisible,
+    cleanSentence,
+    cleanSecondary,
+    loadMedia: (line, type, end) => loadMedia(line, type, end),
+    busy: () => writing.value,
+  })
+  const episodeWorking = computed(
+    () => episode.phase.value === 'searching' || episode.phase.value === 'adding',
+  )
+  // The video the episode page is about. A run that's under way when the next video starts
+  // finishes first, so this is checked again when the page is opened.
+  let episodePath: string | null = null
+  function followVideo() {
+    if (!mediaPath.value || mediaPath.value === episodePath || episodeWorking.value) return
+    episodePath = mediaPath.value
+    episode.reset()
+  }
+  watch(mediaPath, followVideo)
+  function openEpisode() {
+    // Decks can be made in Anki while the page is open.
+    void ankiModels.loadModels()
+    followVideo()
+    showEpisode.value = true
+  }
+  // One click, for when reviewing the list is turned off. The page shows the progress.
+  function mineEpisodeNow() {
+    showEpisode.value = true
+    if (episodeWorking.value) return
+    followVideo()
+    episode.resetDeck()
+    void episode.searchAndAdd()
+  }
+  watch(episode.result, (result) => {
+    if (!result || showEpisode.value) return
+    const text = `Added ${result.noteIds.length} cards to ${result.deck}. ${result.stopped}`
+    const options = { action: { label: 'Show', onClick: () => (showEpisode.value = true) } }
+    if (result.stopped || result.failures.length) toast.warning(text, options)
+    else toast.success(text, options)
+  })
+  onBeforeUnmount(() => episode.cancel())
+
   // ── Prefetch: encode the selection's media while paused ──────────────────────────────────
   // Lines are usually selected with playback paused, just before sending them to Anki. Once
   // the selection has been still for PREFETCH_DELAY_MS, the screenshot and audio that a
@@ -1665,6 +1775,24 @@
             </div>
           </div>
         </details>
+        <button
+          v-if="!settings.episode.review && !episodeWorking"
+          class="btn"
+          type="button"
+          :disabled="ws.status.value !== 'connected' || writing"
+          title="Find everything new in this video's subtitles and add it to Anki without a review"
+          @click="mineEpisodeNow"
+        >
+          Add all new words
+        </button>
+        <button
+          class="btn"
+          type="button"
+          title="Find the new words and expressions in this video's subtitles"
+          @click="openEpisode"
+        >
+          {{ episodeWorking ? 'Mining episode…' : 'Mine episode' }}
+        </button>
         <button class="btn ghost" type="button" @click="openSettings()">⚙ Settings</button>
       </div>
       <NowPlaying
@@ -1674,11 +1802,19 @@
         :primary="primaryTrack"
         :secondary="secondaryTrack"
         :tracks-known="tracksKnown"
+        :available="active.available"
+        @choose="chooseTrack"
       />
     </header>
 
     <main ref="mainRef" class="main">
-      <div v-if="messages.length === 0" class="empty">Waiting for subtitles...</div>
+      <div v-if="messages.length === 0" class="empty">
+        {{
+          primaryTrack?.image
+            ? 'This subtitle track is made of pictures, so it has no text. Choose another one above.'
+            : 'Waiting for subtitles...'
+        }}
+      </div>
       <SubtitleTimeline
         v-else
         ref="timelineRef"
@@ -1884,6 +2020,19 @@
       @preview-audio="previewAudio"
       @check-updates="checkForUpdates(true)"
       @update="updateNow"
+    />
+
+    <EpisodePage
+      v-if="showEpisode"
+      :mining="episode"
+      :options="settings.episode"
+      :title="mediaPath ? titleFromMediaPath(mediaPath) : ''"
+      :decks="ankiModels.decks.value"
+      :sentence-fields="ankiModels.fieldsFor(settings.anki.sentence.noteType)"
+      :connected="ws.status.value === 'connected'"
+      @change="(value) => Object.assign(settings.episode, value)"
+      @close="showEpisode = false"
+      @browse="(ids) => void browseNotes(ids)"
     />
 
     <Teleport to="body">

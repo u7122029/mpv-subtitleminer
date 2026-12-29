@@ -8,6 +8,7 @@
 //   client         one page's connection and its requests
 //   media_dispatch thumbnails and audio: admission, capture or ffmpeg, replies
 //   scheduler      which media job gets an encoding slot next
+//   transcript     the whole subtitle track, read with ffmpeg for episode mining
 //   mining         mpv's mining hotkey, routed to the page that mines
 //   updates        installing a release from the page
 
@@ -21,6 +22,7 @@ mod mining;
 mod player;
 mod protocol;
 mod scheduler;
+mod transcript;
 mod updates;
 
 use log::{debug, error, info};
@@ -39,6 +41,7 @@ use history::History;
 use media_dispatch::MediaDispatch;
 use mining::Mining;
 use player::{PlayerState, SubtitleEvent};
+use transcript::Transcripts;
 use updates::Updates;
 
 #[derive(Clone)]
@@ -57,6 +60,7 @@ struct SharedState {
     /// earlier run.
     session_id: String,
     history: History,
+    transcripts: Transcripts,
     player: PlayerState,
     media: MediaDispatch,
     mining: Mining,
@@ -73,6 +77,7 @@ impl SharedState {
         Arc::new(Self {
             session_id: uuid::Uuid::new_v4().to_string(),
             history: History::new(),
+            transcripts: Transcripts::new(),
             player: PlayerState::new(),
             media,
             mining: Mining::new(),

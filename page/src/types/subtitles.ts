@@ -11,6 +11,8 @@ export interface SubtitleMessage {
   id: number
   subtitle: string
   track: SubtitleTrack
+  /** mpv's id of the track the line came from. Null in transcripts and from older servers. */
+  trackId: number | null
   time_pos: number
   sub_start: number
   sub_end: number

@@ -33,14 +33,18 @@ test('settings saved by v0.10.0 load unchanged and are saved with a version', ()
   const storage = memoryStorage({ [SETTINGS_STORAGE_KEY]: JSON.stringify(saved) })
   const loaded = loadSettings(storage)
   assert.equal(loaded.version, 0)
-  assert.deepEqual(loaded.settings, saved)
+  // Episode mining came later, so it starts with its defaults.
+  assert.deepEqual(loaded.settings, { ...saved, episode: defaultSettings.episode })
   assert.equal(loaded.guessExtraExamplesField, false)
   assert.equal(loaded.keptNewer, false)
   assert.equal(loaded.restore, undefined)
   storeSettings(loaded.settings, storage)
   const stored = JSON.parse(storage.getItem(SETTINGS_STORAGE_KEY))
   assert.equal(stored.version, SETTINGS_VERSION)
-  assert.deepEqual(parseSettings(JSON.stringify(stored)).settings, saved)
+  assert.deepEqual(parseSettings(JSON.stringify(stored)).settings, {
+    ...saved,
+    episode: defaultSettings.episode,
+  })
 })
 
 test('values of the wrong type fall back to the defaults', () => {

@@ -13,6 +13,7 @@ use super::SharedState;
 use super::history::Subtitle;
 use super::protocol::ProtocolRequest;
 use super::scheduler::{Priority, Scheduler, SharedPriority};
+use super::transcript::TRANSCRIPT_BASE;
 use crate::media::{Encoder, MediaPlan};
 use crate::mpv_capture::{Captures, Frame};
 
@@ -41,6 +42,10 @@ impl MediaDispatch {
             captures: Captures::default(),
             encoder,
         }
+    }
+
+    pub(super) fn encoder(&self) -> &Encoder {
+        &self.encoder
     }
 
     /// A place in the server-wide queue, or None when it's full.
@@ -97,8 +102,11 @@ pub(super) async fn media_reply(
     binary_id: Option<u64>,
 ) -> MediaResult {
     let (reply, plan) = {
-        let history = state.history.read().await;
-        prepare_media(request, &history)?
+        if names_transcript(&request) {
+            prepare_media(request, &*state.transcripts.rows().read().await)?
+        } else {
+            prepare_media(request, &*state.history.read().await)?
+        }
     };
     let media = &state.media;
     // A prefetch may wait behind everything else; it isn't holding anyone up.
@@ -122,6 +130,17 @@ pub(super) async fn media_reply(
         return Ok((reply, bytes));
     }
     Ok((reply, plan.execute(&media.encoder, binary_id).await?))
+}
+
+/// Whether a media request is for lines of a transcript rather than ones seen in playback.
+fn names_transcript(request: &ProtocolRequest) -> bool {
+    match request {
+        ProtocolRequest::Thumbnail { id, .. } | ProtocolRequest::Audio { id, .. } => {
+            *id >= TRANSCRIPT_BASE
+        }
+        ProtocolRequest::AudioRange { start_id, .. } => *start_id >= TRANSCRIPT_BASE,
+        _ => false,
+    }
 }
 
 /// Looks up the lines a media request names and plans the job, with the JSON reply fields

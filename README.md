@@ -20,6 +20,8 @@
 
 *These examples use original sample dialogue and mock Anki data. The card backs use the [bundled templates](anki/README.md) with audio and pictures turned off.*
 
+**Want everything at once?** [Mine episode](docs/episode-mining.md) reads the whole subtitle track and makes cards for the words and expressions you don't have in Anki yet.
+
 ## Quick install
 
 1. Install **mpv** using the platform instructions below. Install **ffmpeg** too on macOS and Linux. The Windows release includes it.
@@ -143,6 +145,7 @@ If AnkiConnect is unavailable, the browser can [save pending sends](docs/offline
 | I want to… | Guide |
 | --- | --- |
 | Set up a player or update an installation | [Installation](docs/installation.md) · [First card walkthrough](docs/quick-start.md) |
+| Add every new word in a video | [Episode mining](docs/episode-mining.md) |
 | Save vocabulary or dialogue | [Word mining](docs/word-mining.md) · [Sentence mining](docs/sentence-mining.md) · [Anki field mappings](anki/README.md) |
 | Edit examples, undo changes or recover a send | [Card management](docs/card-management.md) · [Offline mining](docs/offline-mining.md) |
 | Change how the player works | [Subtitle languages](docs/subtitle-configuration.md) · [Keyboard shortcuts](docs/keyboard-shortcuts.md) · [Media settings](docs/media-settings.md) |

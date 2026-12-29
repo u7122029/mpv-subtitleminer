@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { useMediaRequests } from '../src/composables/useMediaRequests.ts'
-import { parseLoadedTrack, parseSubtitleMessage } from '../src/utils/serverMessages.ts'
+import {
+  parseAvailableTracks,
+  parseLoadedTrack,
+  parseSubtitleMessage,
+} from '../src/utils/serverMessages.ts'
 
 const fixtures = JSON.parse(
   readFileSync(new URL('../../protocol/messages.json', import.meta.url), 'utf8'),
@@ -27,6 +31,7 @@ test('subtitle and history lines parse into timeline rows', () => {
     id: 7,
     subtitle: 'こんにちは',
     track: 'primary',
+    trackId: 3,
     time_pos: 7,
     sub_start: 7,
     sub_end: 8,
@@ -44,6 +49,8 @@ test('subtitle and history lines parse into timeline rows', () => {
 test('selected tracks parse, and no track is null', () => {
   assert.deepEqual(parseLoadedTrack(server.tracks.primary), server.tracks.primary)
   assert.equal(parseLoadedTrack(server.tracks.secondary), null)
+  assert.deepEqual(parseAvailableTracks(server.tracks.available), server.tracks.available)
+  assert.equal(parseAvailableTracks(undefined), null)
 })
 
 test('media requests carry the envelope the server expects', async () => {

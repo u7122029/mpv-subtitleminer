@@ -13,9 +13,21 @@ secondary_sub_langs=en,eng,english
 show_secondary_sub=no
 ```
 
-The script checks track language codes and titles, favouring dialogue over forced, signs and songs tracks. It respects an already selected secondary track. Set `auto_secondary_sub=no` to choose both tracks yourself in mpv.
+The script checks track language codes and titles, favouring dialogue over forced, signs and songs tracks. If you add a subtitle file later, it checks again and may change the secondary track it chose. It keeps one you chose yourself. Set `auto_secondary_sub=no` to choose both tracks yourself.
 
 Load an external text subtitle file in mpv if the video lacks a suitable track. The script checks again when tracks are added. Verify the loaded names below the page toolbar, especially when several tracks have similar labels.
+
+## Switch tracks
+
+Use the **Subtitles** and **Secondary** menus at the top of the page. They list every subtitle track in the video, including files you added. A forced or signs track is empty during dialogue, and a track made of pictures has no text to mine.
+
+You can also switch in mpv:
+
+- **j** and **J** step the main subtitle through every track. When they reach the track in use as the secondary, it moves to the main slot and goes back once you step on.
+- **g** then **s** lists tracks for the main subtitle, and **g** then **S** for the secondary. The lists need mpv 0.39 or newer.
+- The subtitle button in mpv’s on-screen controls works the same way.
+
+mpv can’t show one track in both places, so choosing the other one’s track swaps them. Each column shows lines from its current track only. Lines from another track come back when you switch back to it. The script takes over mpv’s own **j**, **J**, **g s** and **g S** keys. If your `input.conf` sets any of them, your setting is used.
 
 ## Choose a translation
 

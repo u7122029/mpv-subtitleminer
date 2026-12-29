@@ -3,6 +3,7 @@
 
 use log::{debug, info, warn};
 use serde::Deserialize;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::{RwLock, broadcast, watch};
@@ -11,6 +12,7 @@ use tokio::time::{Duration, timeout};
 use super::SharedState;
 use super::ass::parse_ass_dialogue;
 use super::history::{Subtitle, SubtitleTrack};
+use super::transcript::IMAGE_CODECS;
 use crate::mpv_commands::CommandQueue;
 use crate::mpv_stream::MpvStream;
 
@@ -46,9 +48,11 @@ pub(super) enum SubtitleEvent {
     Tracks(Tracks),
 }
 
-/// Summaries of the selected subtitle tracks, for the page's "now playing" line.
+/// Summaries of the subtitle tracks, for the page's track menus.
 #[derive(Clone, Default)]
 pub(super) struct Tracks {
+    /// Every subtitle track of the playing file, whether selected or not.
+    pub(super) available: Vec<serde_json::Value>,
     pub(super) primary: serde_json::Value,
     pub(super) secondary: serde_json::Value,
 }
@@ -64,15 +68,82 @@ pub(super) fn track_summary(track: Option<&serde_json::Value>) -> serde_json::Va
         "title": t.get("title"),
         "lang": t.get("lang"),
         "codec": t.get("codec"),
+        "forced": t.get("forced").and_then(|f| f.as_bool()).unwrap_or(false),
+        // Pictures of text, so there are no lines to read.
+        "image": t
+            .get("codec")
+            .and_then(|c| c.as_str())
+            .is_some_and(|c| IMAGE_CODECS.contains(&c)),
         "external": t.get("external").and_then(|e| e.as_bool()).unwrap_or(false),
         "file": t.get("external-filename"),
     })
+}
+
+/// The subtitle tracks in an mpv `track-list`.
+fn available_tracks(list: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+    list.and_then(|l| l.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("type").is_some_and(|kind| kind == "sub"))
+        .map(|t| track_summary(Some(t)))
+        .collect()
+}
+
+/// Request ids for asking which track an on-screen line came from. Screenshots count up
+/// from 100 (see `mpv_capture`).
+const PRIMARY_TRACK_REQUEST: u64 = 20;
+const SECONDARY_TRACK_REQUEST: u64 = 21;
+
+/// Where a selected subtitle track is stored, for reading all of it (see `transcript`).
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct TrackSource {
+    pub(super) codec: String,
+    /// The stream's index in its file, as ffmpeg numbers them.
+    pub(super) ff_index: Option<i64>,
+    /// The track's own file; None when it's inside the video.
+    pub(super) file: Option<String>,
+}
+
+impl TrackSource {
+    fn new(track: Option<&serde_json::Value>) -> Option<Self> {
+        let track = track.filter(|t| t.is_object())?;
+        let text = |key: &str| track.get(key).and_then(|v| v.as_str()).map(String::from);
+        Some(Self {
+            codec: text("codec").unwrap_or_default(),
+            ff_index: track.get("ff-index").and_then(|v| v.as_i64()),
+            file: text("external-filename"),
+        })
+    }
+}
+
+/// The selected subtitle tracks with the timing and audio track that go with them.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct Sources {
+    pub(super) primary: Option<TrackSource>,
+    pub(super) secondary: Option<TrackSource>,
+    pub(super) sub_delay: f64,
+    pub(super) secondary_sub_delay: f64,
+    pub(super) aid: i64,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Self {
+            primary: None,
+            secondary: None,
+            sub_delay: 0.0,
+            secondary_sub_delay: 0.0,
+            // Until mpv reports the selected audio track.
+            aid: 1,
+        }
+    }
 }
 
 /// What the server knows about the player besides its subtitle history.
 pub(super) struct PlayerState {
     pub(super) media_path: RwLock<Option<String>>,
     pub(super) tracks: RwLock<Tracks>,
+    pub(super) sources: RwLock<Sources>,
     pub(super) playback: watch::Sender<Playback>,
 }
 
@@ -81,8 +152,19 @@ impl PlayerState {
         Self {
             media_path: RwLock::new(None),
             tracks: RwLock::new(Tracks::default()),
+            sources: RwLock::new(Sources::default()),
             playback: watch::channel(Playback::default()).0,
         }
+    }
+
+    /// The selected track of a slot, as last reported by mpv.
+    async fn track_id(&self, track: SubtitleTrack) -> Option<i64> {
+        let tracks = self.tracks.read().await;
+        let selected = match track {
+            SubtitleTrack::Primary => &tracks.primary,
+            SubtitleTrack::Secondary => &tracks.secondary,
+        };
+        selected.get("id").and_then(|id| id.as_i64())
     }
 }
 
@@ -199,13 +281,15 @@ pub(super) async fn handle_mpv(
           {\"command\":[\"observe_property\",8,\"pause\"]}\n\
           {\"command\":[\"observe_property\",9,\"speed\"]}\n\
           {\"command\":[\"observe_property\",10,\"current-tracks/sub\"]}\n\
-          {\"command\":[\"observe_property\",11,\"current-tracks/sub2\"]}\n",
+          {\"command\":[\"observe_property\",11,\"current-tracks/sub2\"]}\n\
+          {\"command\":[\"observe_property\",12,\"track-list\"]}\n",
     )
     .await?;
     info!("Connected to mpv, observing subtitle changes");
 
     // Keep IPC writes independent of the property stream and capture acknowledgements.
     let (mut reader, mut writer) = mpv.into_split();
+    let queue = commands.clone();
     tokio::spawn(async move {
         loop {
             let cmd = commands.next().await;
@@ -226,6 +310,9 @@ pub(super) async fn handle_mpv(
     let mut current_sub_delay: f64 = 0.0;
     let mut current_secondary_sub_delay: f64 = 0.0;
     let mut next_subtitle_id = 1u64;
+    // On-screen text waiting for mpv to say which track it's from, oldest first.
+    let mut unplaced_primary: VecDeque<String> = VecDeque::new();
+    let mut unplaced_secondary: VecDeque<String> = VecDeque::new();
     let mut line = String::new();
 
     loop {
@@ -244,7 +331,26 @@ pub(super) async fn handle_mpv(
             state.mine(path, dialogue, current_sub_delay).await;
             continue;
         }
-        if event.event != Some("property-change") {
+        // Text to add to the history, with the slot and track it came from.
+        let mut placed: Option<(SubtitleTrack, Option<i64>, String)> = None;
+        if event.event.is_none()
+            && let Some(id @ (PRIMARY_TRACK_REQUEST | SECONDARY_TRACK_REQUEST)) = event.request_id
+        {
+            let (track, unplaced) = if id == PRIMARY_TRACK_REQUEST {
+                (SubtitleTrack::Primary, &mut unplaced_primary)
+            } else {
+                (SubtitleTrack::Secondary, &mut unplaced_secondary)
+            };
+            // Nothing is waiting if the file changed in the meantime.
+            let Some(text) = unplaced.pop_front().filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            let track_id = match event.data.as_ref().and_then(|d| d.as_i64()) {
+                Some(id) => Some(id),
+                None => state.player.track_id(track).await,
+            };
+            placed = Some((track, track_id, text));
+        } else if event.event != Some("property-change") {
             if let Some(id) = event.request_id
                 && id >= 100
             {
@@ -279,6 +385,14 @@ pub(super) async fn handle_mpv(
             if let Some(path) = data.and_then(|d| d.as_str()) {
                 let path = path.to_string();
                 if current_path.as_deref() != Some(&path) {
+                    // Text still waiting is from the previous file. Its replies are to come, so
+                    // blank it rather than drop it. On connecting there was no previous file:
+                    // mpv just reports the text on screen before the path.
+                    if current_path.is_some() {
+                        for text in unplaced_primary.iter_mut().chain(&mut unplaced_secondary) {
+                            text.clear();
+                        }
+                    }
                     current_path = Some(path.clone());
                     state.history.reset_for_media().await;
                     *state.player.media_path.write().await = Some(path.clone());
@@ -290,6 +404,15 @@ pub(super) async fn handle_mpv(
 
         // Selected primary (10) / secondary (11) subtitle track changed
         if observer_id == Some(10) || observer_id == Some(11) {
+            {
+                let mut sources = state.player.sources.write().await;
+                let source = TrackSource::new(data);
+                if observer_id == Some(10) {
+                    sources.primary = source;
+                } else {
+                    sources.secondary = source;
+                }
+            }
             let summary = track_summary(data);
             let tracks = {
                 let mut tracks = state.player.tracks.write().await;
@@ -308,10 +431,26 @@ pub(super) async fn handle_mpv(
             continue;
         }
 
+        // The file's tracks changed (observer id 12); also sent when a selection changes.
+        if observer_id == Some(12) {
+            let available = available_tracks(data);
+            let tracks = {
+                let mut tracks = state.player.tracks.write().await;
+                if tracks.available == available {
+                    continue;
+                }
+                tracks.available = available;
+                tracks.clone()
+            };
+            let _ = tx.send(SubtitleEvent::Tracks(tracks));
+            continue;
+        }
+
         // Audio track changed (observer id 4)
         if observer_id == Some(4) {
             if let Some(aid) = data.and_then(|d| d.as_i64()) {
                 current_aid = aid;
+                state.player.sources.write().await.aid = aid;
             }
             continue;
         }
@@ -321,8 +460,10 @@ pub(super) async fn handle_mpv(
             if let Some(delay) = data.and_then(|d| d.as_f64()) {
                 if observer_id == Some(5) {
                     current_sub_delay = delay;
+                    state.player.sources.write().await.sub_delay = delay;
                 } else {
                     current_secondary_sub_delay = delay;
+                    state.player.sources.write().await.secondary_sub_delay = delay;
                 }
             }
             continue;
@@ -331,13 +472,39 @@ pub(super) async fn handle_mpv(
         // Subtitle changed: primary (observer id 1) or secondary (observer id 2).
         // The payload is the `sub-text/ass-full` value: zero or more `Dialogue:`
         // lines (joined by newlines) describing every event currently on screen.
-        let track = match observer_id {
-            Some(1) => SubtitleTrack::Primary,
-            Some(2) => SubtitleTrack::Secondary,
-            _ => continue,
-        };
-
-        let Some(ass_full) = data.and_then(|d| d.as_str()) else {
+        //
+        // After a switch while paused, the new track's text arrives before the report that
+        // the track changed. So ask mpv which track it is and add the lines on its reply.
+        if placed.is_none() {
+            let (track, unplaced, property, request_id) = match observer_id {
+                Some(1) => (
+                    SubtitleTrack::Primary,
+                    &mut unplaced_primary,
+                    "current-tracks/sub/id",
+                    PRIMARY_TRACK_REQUEST,
+                ),
+                Some(2) => (
+                    SubtitleTrack::Secondary,
+                    &mut unplaced_secondary,
+                    "current-tracks/sub2/id",
+                    SECONDARY_TRACK_REQUEST,
+                ),
+                _ => continue,
+            };
+            let Some(text) = data.and_then(|d| d.as_str()).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let ask = serde_json::json!({
+                "command": ["get_property", property], "request_id": request_id,
+            });
+            if queue.push(format!("{ask}\n")).is_ok() {
+                unplaced.push_back(text.to_string());
+                continue;
+            }
+            // mpv isn't taking commands; the last reported track is almost always right.
+            placed = Some((track, state.player.track_id(track).await, text.to_string()));
+        }
+        let Some((track, track_id, ass_full)) = placed else {
             continue;
         };
 
@@ -346,15 +513,6 @@ pub(super) async fn handle_mpv(
             SubtitleTrack::Secondary => current_secondary_sub_delay,
         };
         let media_path = current_path.clone().unwrap_or_default();
-        let track_id = {
-            let tracks = state.player.tracks.read().await;
-            match track {
-                SubtitleTrack::Primary => &tracks.primary,
-                SubtitleTrack::Secondary => &tracks.secondary,
-            }
-            .get("id")
-            .and_then(|id| id.as_i64())
-        };
 
         // Each Dialogue line carries its own absolute Start/End, so overlapping
         // events become independent rows with correct timing.
@@ -390,6 +548,7 @@ pub(super) async fn handle_mpv(
                 media_path: media_path.clone(),
                 aid: current_aid,
                 track,
+                track_id,
                 style: style.to_string(),
                 name: name.to_string(),
             };
@@ -479,7 +638,15 @@ mod tests {
             "id": 3, "title": "Full", "lang": "ja", "codec": "ass", "external": true,
             "external-filename": "C:/Videos/film.ja.ass", "default": false,
         });
+        let signs = serde_json::json!({
+            "id": 4, "type": "sub", "title": "Signs", "lang": "en",
+            "codec": "hdmv_pgs_subtitle", "forced": true, "external": false,
+        });
+        let mut listed = mpv.clone();
+        listed["type"] = "sub".into();
+        let list = serde_json::json!([{"id": 1, "type": "video"}, listed, signs]);
         let tracks = Tracks {
+            available: available_tracks(Some(&list)),
             primary: track_summary(Some(&mpv)),
             secondary: track_summary(None),
         };

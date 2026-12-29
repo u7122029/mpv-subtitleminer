@@ -34,7 +34,7 @@ The server listens on IPv4 loopback. Open the page on the computer running mpv. 
 
 ## Where is my data stored?
 
-The page saves settings in local storage and pending sends with media in IndexedDB. Each browser profile and address has separate storage. The running server keeps recent dialogue in memory. A reload clears the tab’s Undo history. Anki stores completed notes and uploaded media in the active collection.
+The page saves settings in local storage, along with your AI service's API key if you use [AI help](episode-mining.md#ai-help), and pending sends with media in IndexedDB. Each browser profile and address has separate storage. The running server keeps recent dialogue in memory. A reload clears the tab’s Undo history. Anki stores completed notes and uploaded media in the active collection.
 
 ## What happens when I update?
 
