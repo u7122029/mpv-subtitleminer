@@ -2,7 +2,7 @@
 
 User-facing changes by release, newest first. Dates are publication dates in UTC. See [installation and updates](docs/installation.md) for upgrade instructions.
 
-## Unreleased
+## [v0.11.1](https://github.com/u7122029/mpv-subtitleminer/releases/tag/v0.11.1) · 2026-12-29
 
 - After an update, the page now says **Restart mpv to finish updating** while mpv is still running the old script. Before, the update looked finished, but the track menus did nothing and **j** and mpv's subtitle button still skipped the secondary track.
 
