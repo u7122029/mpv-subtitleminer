@@ -260,8 +260,8 @@
               Pick lines to study
             </label>
             <small
-              >Finds figures of speech and lines that depend on context or grammar, and explains
-              them.</small
+              >Finds expressions, figures of speech and grammar in sentences good enough to make a
+              card from, and explains them.</small
             >
             <template v-if="wantsAi">
               <label class="stacked">
